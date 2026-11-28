@@ -1,0 +1,157 @@
+name: browser-host-probe
+
+# Manual only. R155 (desktop device browser): starts a Chromium-family browser on the debugging pipe on each desktop
+# system and prints what it costs. Reused by steps 0.1 (mode spike), 0.3, 0.4, 3.3 and 4.2 (mode real). Publishes
+# nothing, signs nothing, holds no secret beyond the read-only source token.
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full 40-character commit of termenbox-source
+        required: true
+        type: string
+      mode:
+        description: spike (the 0.1 measurement) or real (the crate's ignored real_* tests)
+        required: false
+        default: spike
+        type: choice
+        options: [spike, real]
+      filter:
+        description: Test name filter for mode real (letters, digits, underscore, colon)
+        required: false
+        default: real_
+        type: string
+      secs:
+        description: Seconds of frame counting per run in mode spike
+        required: false
+        default: '60'
+        type: string
+      system:
+        description: Which systems to run
+        required: false
+        default: all
+        type: choice
+        options: [all, linux, windows, macos]
+
+permissions: {}
+
+env:
+  SHA: ${{ inputs.sha }}
+  MODE: ${{ inputs.mode }}
+  FILTER: ${{ inputs.filter }}
+  SECS: ${{ inputs.secs }}
+  CFT: 157.0.8103.78
+
+jobs:
+  probe:
+    name: ${{ matrix.name }}
+    if: inputs.system == 'all' || inputs.system == matrix.system
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-userns-restricted, system: linux, os: ubuntu-24.04, cft: linux64, apparmor: '1' }
+          - { name: linux-userns-open, system: linux, os: ubuntu-24.04, cft: linux64, apparmor: '0' }
+          - { name: windows, system: windows, os: windows-latest, cft: win64 }
+          - { name: macos-arm64, system: macos, os: macos-latest, cft: mac-arm64 }
+          - { name: macos-x64, system: macos, os: macos-13, cft: mac-x64 }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Validate the inputs
+        run: |
+          case "$SHA" in *[!0-9a-f]*|"") echo "sha must be lowercase hex"; exit 1;; esac
+          [ "${#SHA}" = 40 ] || { echo "sha must be 40 characters"; exit 1; }
+          case "$FILTER" in *[!A-Za-z0-9_:]*) echo "filter has a character outside letters, digits, _ and :"; exit 1;; esac
+          case "$SECS" in *[!0-9]*|"") echo "secs must be a number"; exit 1;; esac
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.SOURCE_APP_ID }}
+          private-key: ${{ secrets.SOURCE_APP_KEY }}
+          owner: termenbox
+          repositories: termenbox-source
+          permission-contents: read
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: termenbox/termenbox-source
+          ref: ${{ inputs.sha }}
+          token: ${{ steps.app.outputs.token }}
+          persist-credentials: false
+      - name: Set the AppArmor user-namespace restriction
+        if: matrix.system == 'linux'
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=${{ matrix.apparmor }} || echo "sysctl not available"
+          sysctl kernel.apparmor_restrict_unprivileged_userns || true
+          sudo apt-get install -y xvfb lsof >/dev/null
+      - name: Fetch Chrome for Testing
+        run: |
+          mkdir -p cft && cd cft
+          url="https://storage.googleapis.com/chrome-for-testing-public/$CFT/${{ matrix.cft }}/chrome-${{ matrix.cft }}.zip"
+          curl -fsSL -o cft.zip "$url"
+          echo "cft_bytes=$(wc -c < cft.zip)" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "cft_sha256=$( (sha256sum cft.zip 2>/dev/null || shasum -a 256 cft.zip) | cut -d' ' -f1)" | tee -a "$GITHUB_STEP_SUMMARY"
+          if command -v unzip >/dev/null; then unzip -q cft.zip; else 7z x -y cft.zip >/dev/null; fi
+          ls
+      - name: Build
+        run: |
+          if [ "$MODE" = spike ]; then
+            cargo build --release --manifest-path packages/native/browser-host/spike/Cargo.toml
+          else
+            cargo test --manifest-path packages/native/browser-host/Cargo.toml --no-run
+          fi
+      - name: Real tests
+        if: inputs.mode == 'real'
+        run: cargo test --manifest-path packages/native/browser-host/Cargo.toml -- --ignored --test-threads=1 "$FILTER"
+      - name: Probe
+        if: inputs.mode == 'spike'
+        run: |
+          SPIKE="$PWD/packages/native/browser-host/spike/target/release/browser-host-spike"
+          [ -f "$SPIKE" ] || SPIKE="$SPIKE.exe"
+          case "${{ matrix.system }}" in
+            linux)   CFTBIN="$PWD/cft/chrome-linux64/chrome" ;;
+            windows) CFTBIN="$PWD/cft/chrome-win64/chrome.exe" ;;
+            macos)   CFTBIN="$(ls -d "$PWD"/cft/chrome-mac-*/*.app | head -1)/Contents/MacOS/$(ls "$(ls -d "$PWD"/cft/chrome-mac-*/*.app | head -1)/Contents/MacOS" | head -1)" ;;
+          esac
+          declare -a NAMES PATHS
+          add() { [ -e "$2" ] && { NAMES+=("$1"); PATHS+=("$2"); } || echo "candidate $1 not present at $2"; }
+          add cft "$CFTBIN"
+          case "${{ matrix.system }}" in
+            linux)   add system-chrome "$(command -v google-chrome || true)" ;;
+            windows) add system-chrome "/c/Program Files/Google/Chrome/Application/chrome.exe"
+                     add system-edge "/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe" ;;
+            macos)   add system-chrome "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ;;
+          esac
+          OCC="--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-features=CalculateNativeWinOcclusion"
+          : > results.txt
+          run() { # tag path headless minimize flags
+            local tag="$1" p="$2" h="$3" m="$4" f="$5" args=()
+            [ "$h" = 1 ] && args+=(--headless); [ "$m" = 1 ] && args+=(--minimize)
+            local cmd=("$SPIKE" run --browser "$p" --tag "$tag" --secs "$SECS" "${args[@]}" --flags "$f")
+            echo "::group::$tag"
+            if [ "${{ matrix.system }}" = linux ] && [ "$h" = 0 ]; then timeout 300 xvfb-run -a "${cmd[@]}" | tee -a results.txt; else timeout 300 "${cmd[@]}" | tee -a results.txt; fi
+            echo "::endgroup::"
+          }
+          for i in "${!NAMES[@]}"; do
+            n="${NAMES[$i]}"; p="${PATHS[$i]}"
+            run "$n/headless-new" "$p" 1 0 ""
+            run "$n/headed-minimized-default" "$p" 0 1 ""
+            run "$n/headed-minimized-occlusion-flags" "$p" 0 1 "$OCC"
+            echo "::group::$n kill test"
+            if [ "${{ matrix.system }}" = linux ]; then timeout 120 xvfb-run -a "$SPIKE" kill --browser "$p" --tag "$n/kill-headed" | tee -a results.txt; else timeout 120 "$SPIKE" kill --browser "$p" --tag "$n/kill-headed" | tee -a results.txt; fi
+            timeout 120 "$SPIKE" kill --browser "$p" --tag "$n/kill-headless" --headless | tee -a results.txt
+            echo "::endgroup::"
+          done
+          { echo "### ${{ matrix.name }}"; echo '```'; cat results.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: inputs.mode == 'spike'
+        with:
+          name: probe-${{ matrix.name }}
+          path: results.txt
+          retention-days: 14
+          if-no-files-found: warn
