@@ -134,6 +134,7 @@ jobs:
                      add system-edge "/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe" ;;
             macos)   add system-chrome "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ;;
           esac
+          command -v timeout >/dev/null || timeout() { perl -e 'alarm shift; exec @ARGV' "$@"; }
           OCC="--disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-features=CalculateNativeWinOcclusion"
           : > results.txt
           run() { # tag path headless minimize flags
@@ -149,6 +150,7 @@ jobs:
             run "$n/headless-new" "$p" 1 0 ""
             run "$n/headed-minimized-default" "$p" 0 1 ""
             run "$n/headed-minimized-occlusion-flags" "$p" 0 1 "$OCC"
+            run "$n/headed-offscreen-occlusion-flags" "$p" 0 0 "$OCC --window-position=-32000,-32000 --window-size=1280,720"
             echo "::group::$n kill test"
             if [ "${{ matrix.system }}" = linux ]; then timeout 120 xvfb-run -a "$SPIKE" kill --browser "$p" --tag "$n/kill-headed" | tee -a results.txt; else timeout 120 "$SPIKE" kill --browser "$p" --tag "$n/kill-headed" | tee -a results.txt; fi
             timeout 120 "$SPIKE" kill --browser "$p" --tag "$n/kill-headless" --headless | tee -a results.txt
