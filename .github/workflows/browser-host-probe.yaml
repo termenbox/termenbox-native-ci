@@ -11,11 +11,11 @@ on:
         required: true
         type: string
       mode:
-        description: spike (the 0.1 measurement), real (the crate's ignored real_* tests) or installer (the Windows Tauri installer, nothing published)
+        description: spike (the 0.1 measurement), real (the crate's ignored real_* tests) installer (the Windows Tauri installer, nothing published) or server (a Linux termenbox-server release binary of the commit, for a test instance)
         required: false
         default: spike
         type: choice
-        options: [spike, real, installer]
+        options: [spike, real, installer, server]
       filter:
         description: Test name filter for mode real (letters, digits, underscore, colon)
         required: false
@@ -57,7 +57,7 @@ jobs:
           case "$SYSTEM" in linux|windows|macos) m=$(echo "$all" | jq -c --arg s "$SYSTEM" '[.[]|select(.system==$s)]');; *) m="$all";; esac
           echo "matrix={\"include\":$m}" >> "$GITHUB_OUTPUT"
   probe:
-    if: inputs.mode != 'installer'
+    if: inputs.mode != 'installer' && inputs.mode != 'server'
     name: ${{ matrix.name }}
     needs: plan
     runs-on: ${{ matrix.os }}
@@ -240,4 +240,37 @@ jobs:
           path: out/
           retention-days: 7
           if-no-files-found: error
-
+  server:
+    if: inputs.mode == 'server'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.SOURCE_APP_ID }}
+          private-key: ${{ secrets.SOURCE_APP_KEY }}
+          owner: termenbox
+          repositories: termenbox-source
+          permission-contents: read
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: termenbox/termenbox-source
+          ref: ${{ inputs.sha }}
+          token: ${{ steps.app.outputs.token }}
+          persist-credentials: false
+      - name: Build the server
+        run: cargo build --release -p termenbox-server
+      - name: Collect
+        run: |
+          mkdir -p out
+          cp target/release/termenbox-server out/
+          ls -l out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: termenbox-server-linux
+          path: out/
+          retention-days: 7
+          if-no-files-found: error
