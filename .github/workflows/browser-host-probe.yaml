@@ -110,7 +110,10 @@ jobs:
           if [ "$MODE" = spike ]; then
             cargo build --release --manifest-path packages/native/browser-host/spike/Cargo.toml
           else
-            cargo test --manifest-path packages/native/browser-host/Cargo.toml --no-run
+            cargo test --manifest-path packages/native/browser-host/Cargo.toml --no-run --message-format=json \
+              | jq -r 'select(.executable != null and .target.name == "real") | .executable' > real-exe.txt
+            test -s real-exe.txt
+            mkdir -p real-tests && cp "$(head -1 real-exe.txt)" real-tests/
           fi
       - name: Real tests
         if: inputs.mode == 'real'
@@ -164,3 +167,12 @@ jobs:
           path: results.txt
           retention-days: 14
           if-no-files-found: warn
+      # The compiled real_* tests of the crate, to download and run on a desktop (a Windows laptop: `real-tests.exe --ignored
+      # --test-threads=1 real_ --nocapture`). Test binary only: no page, no profile, no secret.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: inputs.mode == 'real'
+        with:
+          name: real-tests-${{ matrix.name }}
+          path: real-tests/
+          retention-days: 7
+          if-no-files-found: error
