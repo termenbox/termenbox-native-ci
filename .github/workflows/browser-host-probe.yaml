@@ -114,6 +114,8 @@ jobs:
               | jq -r 'select(.executable != null and .target.name == "real") | .executable' > real-exe.txt
             test -s real-exe.txt
             mkdir -p real-tests && cp "$(head -1 real-exe.txt)" real-tests/
+            # One command for the owner: every real_ check, the desktop ones included (they switch on by themselves on a Windows desktop).
+            printf '@echo off\r\nfor %%%%f in (real-*.exe) do "%%%%f" --ignored --test-threads=1 real_ --nocapture\r\npause\r\n' > real-tests/run-all.cmd
           fi
       - name: Real tests
         if: inputs.mode == 'real'
