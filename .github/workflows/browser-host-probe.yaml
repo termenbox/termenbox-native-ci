@@ -11,11 +11,11 @@ on:
         required: true
         type: string
       mode:
-        description: spike (0.1), guard (0.3, Linux only) or real (the crate's ignored real_* tests)
+        description: spike (0.1), guard (0.3, Linux only), frames (0.4, Linux only) or real (the crate's ignored real_* tests)
         required: false
         default: spike
         type: choice
-        options: [spike, guard, real]
+        options: [spike, guard, frames, real]
       filter:
         description: Test name filter for mode real (letters, digits, underscore, colon)
         required: false
@@ -55,7 +55,7 @@ jobs:
         run: |
           all='[{"name":"linux-userns-restricted","system":"linux","os":"ubuntu-24.04","cft":"linux64","apparmor":"1"},{"name":"linux-userns-open","system":"linux","os":"ubuntu-24.04","cft":"linux64","apparmor":"0"},{"name":"windows","system":"windows","os":"windows-latest","cft":"win64"},{"name":"macos-arm64","system":"macos","os":"macos-latest","cft":"mac-arm64"},{"name":"macos-x64","system":"macos","os":"macos-15-intel","cft":"mac-x64"}]'
           case "$SYSTEM" in linux|windows|macos) m=$(echo "$all" | jq -c --arg s "$SYSTEM" '[.[]|select(.system==$s)]');; *) m="$all";; esac
-          [ "$MODE" = guard ] && m=$(echo "$all" | jq -c '[.[]|select(.name=="linux-userns-open")]')
+          { [ "$MODE" = guard ] || [ "$MODE" = frames ]; } && m=$(echo "$all" | jq -c '[.[]|select(.name=="linux-userns-open")]')
           echo "matrix={\"include\":$m}" >> "$GITHUB_OUTPUT"
   probe:
     name: ${{ matrix.name }}
@@ -108,7 +108,7 @@ jobs:
           ls
       - name: Build
         run: |
-          if [ "$MODE" = spike ] || [ "$MODE" = guard ]; then
+          if [ "$MODE" = spike ] || [ "$MODE" = guard ] || [ "$MODE" = frames ]; then
             cargo build --release --manifest-path packages/native/browser-host/spike/Cargo.toml
           else
             cargo test --manifest-path packages/native/browser-host/Cargo.toml --no-run
@@ -124,6 +124,15 @@ jobs:
           rc=0
           timeout 1500 "$SPIKE" guard --browser "$PWD/cft/chrome-linux64/chrome" --headless | tee -a results.txt || rc=$?
           { echo "### guard"; echo '```'; cat results.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+      - name: Frame sizes
+        if: inputs.mode == 'frames'
+        run: |
+          SPIKE="$PWD/packages/native/browser-host/spike/target/release/browser-host-spike"
+          : > results.txt
+          rc=0
+          timeout 600 "$SPIKE" frames --browser "$PWD/cft/chrome-linux64/chrome" --headless --secs 10 | tee -a results.txt || rc=$?
+          { echo "### frames"; echo '```'; cat results.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit $rc
       - name: Probe
         if: inputs.mode == 'spike'
@@ -168,7 +177,7 @@ jobs:
           done
           { echo "### ${{ matrix.name }}"; echo '```'; cat results.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: always() && (inputs.mode == 'spike' || inputs.mode == 'guard')
+        if: always() && (inputs.mode == 'spike' || inputs.mode == 'guard' || inputs.mode == 'frames')
         with:
           name: probe-${{ matrix.name }}
           path: results.txt
