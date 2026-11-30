@@ -242,7 +242,7 @@ jobs:
           if-no-files-found: error
   server:
     if: inputs.mode == 'server'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 40
     permissions:
       contents: read
