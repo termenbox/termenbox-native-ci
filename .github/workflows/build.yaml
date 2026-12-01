@@ -34,12 +34,25 @@ jobs:
     permissions: {}
     env:
       TAG: ${{ inputs.tag }}
+      CHANNEL: ${{ inputs.channel }}
     steps:
       - name: Validate the inputs
         run: |
           case "$SHA" in *[!0-9a-f]*|"") echo "sha must be lowercase hex"; exit 1;; esac
           [ "${#SHA}" = 40 ] || { echo "sha must be 40 characters"; exit 1; }
           case "$TAG" in *[!A-Za-z0-9._-]*|"") echo "bad tag"; exit 1;; esac
+          # The tag's suffix and the channel must agree: the APK's version comes from the tag (nightly and beta codes sit
+          # below the stable of the same version) and its link host and sign-in from the channel, under one app id.
+          # The exact tag format is checked by the source's scripts/apk-version.mjs in the android job.
+          # A bare -beta or -nightly already counts as .1, so a .1 tag would repeat its versionCode: refused.
+          case "$TAG" in *-beta.1|*-nightly.1) echo "a bare -beta or -nightly is .1; the next one is .2, got $TAG"; exit 1;; esac
+          case "$CHANNEL:$TAG" in
+            nightly:wrapper-*-nightly|nightly:wrapper-*-nightly.*) ;;
+            beta:wrapper-*-beta|beta:wrapper-*-beta.*) ;;
+            stable:wrapper-*-*) echo "a stable build takes a tag without a suffix, got $TAG"; exit 1 ;;
+            stable:wrapper-*) ;;
+            *) echo "channel $CHANNEL needs a tag wrapper-X.Y.Z-$CHANNEL[.N], got $TAG"; exit 1 ;;
+          esac
 
   linux:
     needs: check-input
@@ -192,9 +205,29 @@ jobs:
           # Public by nature (it is baked into the hosted client too); a repository variable, no secret shared with termenbox-ci.
           VITE_GITHUB_CLIENT_ID: ${{ inputs.channel == 'nightly' && vars.TERMENBOX_GITHUB_CLIENT_ID_NIGHTLY || inputs.channel == 'beta' && vars.TERMENBOX_GITHUB_CLIENT_ID_BETA || vars.TERMENBOX_GITHUB_CLIENT_ID }}
       - run: pnpm --filter termenbox-native run sync:android
+      - name: The APK version from the tag
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          # wrapper-X.Y.Z[-nightly[.N]|-beta[.N]] -> versionName = the tag without wrapper-, versionCode (X*10000+Y*100+Z)*100 + r,
+          # r = N (1-89) nightly, 89+N (1-9) beta, 99 stable: every nightly and beta of a version stays below its stable;
+          # the one parser is the source's scripts/apk-version.mjs. A tag that does not parse fails here, so nothing publishes.
+          # The source must carry the script (A2): a sha from before it fails here rather than shipping "1.0".
+          node packages/native/scripts/apk-version.mjs "$TAG" > "$RUNNER_TEMP/version.env"
+          cat "$RUNNER_TEMP/version.env" >> "$GITHUB_ENV"
+          cat "$RUNNER_TEMP/version.env"
       - name: Build the unsigned release APK
         working-directory: packages/native/android
         run: ./gradlew --no-daemon assembleRelease
+      - name: The APK carries the tag's version
+        run: |
+          apk=$(ls packages/native/android/app/build/outputs/apk/release/*.apk | head -1)
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$bt/aapt2" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+          line=$(grep -m1 '^package:' "$RUNNER_TEMP/badging.txt" || true)
+          echo "$line"
+          echo "$line" | grep -qF "versionCode='$TERMENBOX_VERSION_CODE' versionName='$TERMENBOX_VERSION_NAME'" \
+            || { echo "want versionCode=$TERMENBOX_VERSION_CODE versionName=$TERMENBOX_VERSION_NAME"; exit 1; }
       - name: The merged manifest claims the channel's app-link host only
         run: |
           HOST="${VITE_HOSTED_ORIGIN#https://}"
@@ -307,12 +340,17 @@ jobs:
           # Android: align, then sign with the upload key
           bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           "$bt/zipalign" -f -p 4 in/android/Termenbox-android-unsigned.apk "$RUNNER_TEMP/aligned.apk"
+          trap 'rm -f "$RUNNER_TEMP/up.jks"' EXIT
           printf '%s' "$KS_B64" | base64 -d > "$RUNNER_TEMP/up.jks"
           "$bt/apksigner" sign --ks "$RUNNER_TEMP/up.jks" --ks-key-alias "$KS_ALIAS" --ks-pass env:KS_PASS \
             --out out/Termenbox-android.apk "$RUNNER_TEMP/aligned.apk"
           "$bt/apksigner" verify --print-certs out/Termenbox-android.apk | tee "$RUNNER_TEMP/certs.txt"
           APK_SHA256=$(sed -nE 's/^(Signer #1|V[0-9.]+ Signer): certificate SHA-256 digest: //p' "$RUNNER_TEMP/certs.txt" | head -n 1)
           [ -n "$APK_SHA256" ] || { echo "no signer digest printed"; exit 1; }
+          "$bt/aapt2" dump badging out/Termenbox-android.apk > "$RUNNER_TEMP/signed-badging.txt"
+          APK_VERSION=$(grep -m1 '^package:' "$RUNNER_TEMP/signed-badging.txt" | grep -oE "versionCode='[0-9]+' versionName='[^']*'" || true)
+          echo "signed APK: $APK_VERSION"
+          case "$APK_VERSION" in *"versionName='${TAG#wrapper-}'") ;; *) echo "the signed APK's version is not the tag's"; exit 1;; esac
           rm -f "$RUNNER_TEMP/up.jks"
 
           (cd out && sha256sum * > SHA256SUMS)
@@ -320,7 +358,7 @@ jobs:
             echo "Built from source commit \`$SHA\`."
             echo
             echo "- Linux AppImage: signed (\`.asc\`, key \`termenbox-native.asc\`)."
-            echo "- Android APK: signed with the Termenbox upload key; signer certificate SHA-256 \`$APK_SHA256\` (public; the app-links file needs it)."
+            echo "- Android APK: signed with the Termenbox upload key; signer certificate SHA-256 \`$APK_SHA256\` (public; the app-links file needs it); \`$APK_VERSION\`."
             echo "- iOS: **unsigned** \`.ipa\` for sideloading with your own Apple ID (AltStore or Sideloadly); it expires after 7 days unless refreshed and has no push. Check it against \`SHA256SUMS\`."
             echo "- Windows installer: **not yet signed**; Windows will warn about an unknown publisher. Check it against \`SHA256SUMS\`."
             echo
