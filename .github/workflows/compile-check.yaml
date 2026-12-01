@@ -1,0 +1,79 @@
+name: compile-check
+
+# Manual only. Compiles the Tauri shell (and the browser-host crate it links) on Windows for one source commit.
+# Publishes nothing, takes no tag, signs nothing, uploads no artifact. The source is read with the read-only App token.
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full 40-character commit of the source to check
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: compile-check
+  cancel-in-progress: false
+
+env:
+  SHA: ${{ inputs.sha }}
+
+jobs:
+  check-input:
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Validate the input
+        run: |
+          case "$SHA" in *[!0-9a-f]*|"") echo "sha must be lowercase hex"; exit 1;; esac
+          [ "${#SHA}" = 40 ] || { echo "sha must be 40 characters"; exit 1; }
+
+  windows:
+    needs: check-input
+    runs-on: windows-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.SOURCE_APP_ID }}
+          private-key: ${{ secrets.SOURCE_APP_KEY }}
+          owner: termenbox
+          repositories: termenbox-source
+          permission-contents: read
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: termenbox/termenbox-source
+          ref: ${{ inputs.sha }}
+          token: ${{ steps.app.outputs.token }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter termenbox-client run build
+        env:
+          # Public by nature (it is baked into the hosted client too); a repository variable, no secret shared with termenbox-ci.
+          VITE_HOSTED_ORIGIN: https://app.termenbox.dev
+          VITE_GITHUB_CLIENT_ID: ${{ vars.TERMENBOX_GITHUB_CLIENT_ID }}
+      - name: Icons, and no source maps
+        run: |
+          pnpm --filter termenbox-native run build:assets
+          mkdir -p packages/native/tauri/src-tauri/icons
+          cp packages/native/electron/assets/appIcon.ico packages/native/tauri/src-tauri/icons/icon.ico
+          node packages/native/scripts/strip-maps.mjs packages/client/dist
+      - name: Compile the Tauri shell
+        working-directory: packages/native/tauri/src-tauri
+        run: cargo check --locked --all-targets --color never
+      - name: Test the browser-host crate
+        working-directory: packages/native/browser-host
+        run: cargo test --locked --color never
