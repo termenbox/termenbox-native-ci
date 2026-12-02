@@ -303,13 +303,12 @@ jobs:
           path: out/
           if-no-files-found: error
 
-  # The only job that sees a signing key. It runs after an owner approves the channel's Environment: `stable` for a stable
-  # build, `beta` for a beta or nightly one. Each holds the same signing secrets (one app id, one upload key).
+  # The only job that sees a signing key. It runs after an owner approves the `stable` Environment.
   publish:
     needs: [linux, windows, android, ios]
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    environment: ${{ inputs.channel == 'stable' && 'stable' || 'beta' }}
+    environment: stable
     permissions:
       contents: write
     env:
@@ -327,7 +326,7 @@ jobs:
       - name: Sign the AppImage and the APK, then publish
         run: |
           set -eu
-          [ -n "$GPG_KEY" ] && [ -n "$KS_B64" ] || { echo "the Linux key and the Android keystore must be in the ${{ inputs.channel == 'stable' && 'stable' || 'beta' }} Environment"; exit 1; }
+          [ -n "$GPG_KEY" ] && [ -n "$KS_B64" ] || { echo "the Linux key and the Android keystore must be in the stable Environment"; exit 1; }
           mkdir out
           cp in/linux/Termenbox-linux-x64.AppImage in/windows/Termenbox-windows-x64-setup.exe in/ios/Termenbox-ios-unsigned.ipa out/
 
