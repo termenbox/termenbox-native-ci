@@ -34,6 +34,11 @@ Two things live here and nowhere else:
 | `FCM_SERVICE_ACCOUNT` | `deploy-push-relay` | the Firebase service-account JSON the relay sends with; set as a Worker secret |
 | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | `deploy-push-relay` | a token for the project's account with Workers Scripts: Edit and D1: Edit |
 
+Where to put them: `GOOGLE_SERVICES_JSON` as a repository secret (the build reads it); the three deploy secrets only in the
+`push-relay` Environment, never at repository level, with a required reviewer and the branch policy `main`, so no other
+workflow can read them. Prefer a Cloudflare account of the relay's own: the token's scope then cannot reach the project's
+other Workers, and the relay's free quota is not shared with them.
+
 Run `deploy-push-relay` by hand with a source commit; its summary prints the relay URL that each server sets as
 `TERMENBOX_PUSH_RELAY_URL`.
 
