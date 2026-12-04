@@ -23,6 +23,25 @@ A person starts the `build` workflow by hand with a source commit. Nothing build
 workflow reads the source with a GitHub App limited to reading that one repo, builds on GitHub-hosted runners with no
 signing material, and then a final job in the protected `stable` Environment signs and publishes after an owner approves.
 
+## Native push (Android)
+
+The Android app gets notifications through the project's push relay (a Cloudflare Worker, source `infra/push-relay`).
+Two things live here and nowhere else:
+
+| Secret | Used by | What |
+|---|---|---|
+| `GOOGLE_SERVICES_JSON` | `build` (android job) | the Firebase config of the Android app `dev.termenbox.app`; unset builds the APK with native push off |
+| `FCM_SERVICE_ACCOUNT` | `deploy-push-relay` | the Firebase service-account JSON the relay sends with; set as a Worker secret |
+| `TERMENBOX_PUSH_RELAY_SECRET` (the Cloudflare API token), `CLOUDFLARE_ACCOUNT_ID` | `deploy-push-relay` | a token for the project's account with Workers Scripts: Edit and D1: Edit |
+
+Where to put them: `GOOGLE_SERVICES_JSON` as a repository secret (the build reads it); the three deploy secrets only in the
+`push-relay` Environment, never at repository level, with a required reviewer and the branch policy `main`, so no other
+workflow can read them. Prefer a Cloudflare account of the relay's own: the token's scope then cannot reach the project's
+other Workers, and the relay's free quota is not shared with them.
+
+Run `deploy-push-relay` by hand with a source commit; its summary prints the relay URL that each server sets as
+`TERMENBOX_PUSH_RELAY_URL`.
+
 ## License
 
 See `LICENSE` and the third-party notices shipped inside each app.
