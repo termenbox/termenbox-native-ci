@@ -32,7 +32,7 @@ Two things live here and nowhere else:
 |---|---|---|
 | `GOOGLE_SERVICES_JSON` | `build` (android job) | the Firebase config of the Android app `dev.termenbox.app`; unset builds the APK with native push off |
 | `FCM_SERVICE_ACCOUNT` | `deploy-push-relay` | the Firebase service-account JSON the relay sends with; set as a Worker secret |
-| `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | `deploy-push-relay` | a token for the project's account with Workers Scripts: Edit and D1: Edit |
+| `TERMENBOX_PUSH_RELAY_SECRET` (the Cloudflare API token), `CLOUDFLARE_ACCOUNT_ID` | `deploy-push-relay` | a token for the project's account with Workers Scripts: Edit and D1: Edit |
 
 Where to put them: `GOOGLE_SERVICES_JSON` as a repository secret (the build reads it); the three deploy secrets only in the
 `push-relay` Environment, never at repository level, with a required reviewer and the branch policy `main`, so no other
