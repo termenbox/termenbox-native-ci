@@ -204,6 +204,26 @@ jobs:
         env:
           # Public by nature (it is baked into the hosted client too); a repository variable, no secret shared with termenbox-ci.
           VITE_GITHUB_CLIENT_ID: ${{ inputs.channel == 'nightly' && vars.TERMENBOX_GITHUB_CLIENT_ID_NIGHTLY || inputs.channel == 'beta' && vars.TERMENBOX_GITHUB_CLIENT_ID_BETA || vars.TERMENBOX_GITHUB_CLIENT_ID }}
+      # Native push (source decision 0294): the Firebase config of dev.termenbox.app, from a secret held in this repo only.
+      # Written before sync:android, whose bridge build turns push on when the file exists; Gradle applies google-services
+      # only then. Unset: the APK builds with native push off and Web Push and foreground sync are unchanged. The file's
+      # keys end up inside the APK anyway (they identify the Firebase app, they do not grant sending).
+      - name: Firebase config for native push, when set
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          f=packages/native/android/app/google-services.json
+          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
+            echo "GOOGLE_SERVICES_JSON is unset: native push is off in this build" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          printf '%s' "$GOOGLE_SERVICES_JSON" > "$f"
+          node -e '
+            const j = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+            const ok = (j.client || []).some((c) => c?.client_info?.android_client_info?.package_name === "dev.termenbox.app");
+            if (!ok) { console.error("google-services.json has no Android app dev.termenbox.app"); process.exit(1); }
+          ' "$f"
+          echo "native push: on" | tee -a "$GITHUB_STEP_SUMMARY"
       - run: pnpm --filter termenbox-native run sync:android
       - name: The APK version from the tag
         env:

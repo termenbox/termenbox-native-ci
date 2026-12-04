@@ -23,6 +23,20 @@ A person starts the `build` workflow by hand with a source commit. Nothing build
 workflow reads the source with a GitHub App limited to reading that one repo, builds on GitHub-hosted runners with no
 signing material, and then a final job in the protected `stable` Environment signs and publishes after an owner approves.
 
+## Native push (Android)
+
+The Android app gets notifications through the project's push relay (a Cloudflare Worker, source `infra/push-relay`).
+Two things live here and nowhere else:
+
+| Secret | Used by | What |
+|---|---|---|
+| `GOOGLE_SERVICES_JSON` | `build` (android job) | the Firebase config of the Android app `dev.termenbox.app`; unset builds the APK with native push off |
+| `FCM_SERVICE_ACCOUNT` | `deploy-push-relay` | the Firebase service-account JSON the relay sends with; set as a Worker secret |
+| `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | `deploy-push-relay` | a token for the project's account with Workers Scripts: Edit and D1: Edit |
+
+Run `deploy-push-relay` by hand with a source commit; its summary prints the relay URL that each server sets as
+`TERMENBOX_PUSH_RELAY_URL`.
+
 ## License
 
 See `LICENSE` and the third-party notices shipped inside each app.
