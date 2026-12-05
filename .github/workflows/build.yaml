@@ -44,8 +44,9 @@ jobs:
           # The tag's suffix and the channel must agree: the APK's version comes from the tag (nightly and beta codes sit
           # below the stable of the same version) and its link host and sign-in from the channel, under one app id.
           # The exact tag format is checked by the source's scripts/apk-version.mjs in the android job.
-          # A bare -beta or -nightly already counts as .1, so a .1 tag would repeat its versionCode: refused.
-          case "$TAG" in *-beta.1|*-nightly.1) echo "a bare -beta or -nightly is .1; the next one is .2, got $TAG"; exit 1;; esac
+          # The tag is wrapper-<server version>, and a server beta or nightly always names its number (-beta.1, -beta.15).
+          # A bare -beta or -nightly would share the versionCode of its .1, so it is refused.
+          case "$TAG" in *-beta|*-nightly) echo "a beta or nightly tag names its number, for example wrapper-X.Y.Z-beta.1, got $TAG"; exit 1;; esac
           case "$CHANNEL:$TAG" in
             nightly:wrapper-*-nightly|nightly:wrapper-*-nightly.*) ;;
             beta:wrapper-*-beta|beta:wrapper-*-beta.*) ;;
@@ -229,9 +230,10 @@ jobs:
         env:
           TAG: ${{ inputs.tag }}
         run: |
-          # wrapper-X.Y.Z[-nightly[.N]|-beta[.N]] -> versionName = the tag without wrapper-, versionCode (X*10000+Y*100+Z)*100 + r,
-          # r = N (1-89) nightly, 89+N (1-9) beta, 99 stable: every nightly and beta of a version stays below its stable;
+          # wrapper-X.Y.Z[-nightly.N|-beta.N] -> versionName = the tag without wrapper-, versionCode (X*10000+Y*100+Z)*1000 + r,
+          # r = N (1-499) nightly, 500+N (1-498) beta, 999 stable: every nightly and beta of a version stays below its stable;
           # the one parser is the source's scripts/apk-version.mjs. A tag that does not parse fails here, so nothing publishes.
+          # A source commit from before that scheme reads a beta above 9 as an error here: build from a newer commit.
           # The source must carry the script (A2): a sha from before it fails here rather than shipping "1.0".
           node packages/native/scripts/apk-version.mjs "$TAG" > "$RUNNER_TEMP/version.env"
           cat "$RUNNER_TEMP/version.env" >> "$GITHUB_ENV"
