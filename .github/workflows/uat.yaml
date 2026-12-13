@@ -112,10 +112,9 @@ jobs:
           Write-Host "installer exit code $($p.ExitCode)"
           Start-Sleep -Seconds 20
           foreach ($r in @($env:LOCALAPPDATA, $env:ProgramFiles, ${env:ProgramFiles(x86)})) { Write-Host "== $r"; Get-ChildItem $r -Directory -ErrorAction SilentlyContinue | Where-Object { $_.CreationTime -gt (Get-Date).AddMinutes(-30) } | ForEach-Object { Write-Host "new dir $($_.FullName)" } }
-          $roots = @($env:LOCALAPPDATA, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:APPDATA)
-          $all = $roots | ForEach-Object { Get-ChildItem -Path $_ -Filter "*.exe" -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.CreationTime -gt (Get-Date).AddMinutes(-10) -and $_.Name -notmatch 'nstall|setup|crashpad|elevate' } }
+          $all = Get-ChildItem -Path "$env:LOCALAPPDATA\Termenbox" -Filter "*.exe" -Recurse -ErrorAction SilentlyContinue
           $all | ForEach-Object { Write-Host "found $($_.FullName)" }
-          $exe = $all | Where-Object { $_.Name -match 'ermenbox' -and $_.Name -notmatch 'browser-host' } | Select-Object -First 1
+          $exe = $all | Where-Object { $_.Name -notmatch 'nins|nstall|browser-host' } | Select-Object -First 1
           if (-not $exe) { Write-Error "installed app not found"; exit 1 }
           "APP=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
       - name: Run on Windows
