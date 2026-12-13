@@ -109,7 +109,10 @@ jobs:
         shell: pwsh
         run: |
           Start-Process -FilePath "dl\Termenbox-windows-x64-setup.exe" -ArgumentList "/S" -Wait
-          $exe = Get-ChildItem -Path "$env:LOCALAPPDATA\Programs","$env:ProgramFiles" -Filter "Termenbox*.exe" -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -notmatch 'Uninstall|setup' } | Select-Object -First 1
+          $roots = @($env:LOCALAPPDATA, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:APPDATA)
+          $all = $roots | ForEach-Object { Get-ChildItem -Path $_ -Filter "*.exe" -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.CreationTime -gt (Get-Date).AddMinutes(-10) -and $_.Name -notmatch 'nstall|setup|crashpad|elevate' } }
+          $all | ForEach-Object { Write-Host "found $($_.FullName)" }
+          $exe = $all | Where-Object { $_.Name -match 'ermenbox' -and $_.Name -notmatch 'browser-host' } | Select-Object -First 1
           if (-not $exe) { Write-Error "installed app not found"; exit 1 }
           "APP=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
       - name: Run on Windows
