@@ -5,6 +5,10 @@ name: uat
 # termenbox-source), printing one line per check of the device check. No human sits at a desktop; the report says so.
 # Publishes nothing, signs nothing, holds no secret beyond the read-only source token.
 on:
+  # TEMP (remove before the merge): a workflow can be dispatched only once it is on main, so a push to this branch runs it
+  # with the fallbacks below until the owner merges.
+  push:
+    branches: [ci/uat-device-browser]
   workflow_dispatch:
     inputs:
       sha:
@@ -25,8 +29,8 @@ on:
 permissions: {}
 
 env:
-  SHA: ${{ inputs.sha }}
-  TAG: ${{ inputs.tag }}
+  SHA: ${{ inputs.sha || 'bcaf833c8cd2bc96f771cf0aaf0a78aa186861ae' }}
+  TAG: ${{ inputs.tag || 'wrapper-0.1.8-beta.9' }}
 
 jobs:
   plan:
@@ -37,7 +41,7 @@ jobs:
     steps:
       - id: m
         env:
-          SYSTEM: ${{ inputs.system }}
+          SYSTEM: ${{ inputs.system || 'linux' }}
         run: |
           all='[{"system":"linux","os":"ubuntu-24.04"},{"system":"windows","os":"windows-latest"}]'
           case "$SYSTEM" in linux|windows) m=$(echo "$all" | jq -c --arg s "$SYSTEM" '[.[]|select(.system==$s)]');; *) m="$all";; esac
@@ -72,7 +76,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: termenbox/termenbox-source
-          ref: ${{ inputs.sha }}
+          ref: ${{ env.SHA }}
           token: ${{ steps.app.outputs.token }}
           persist-credentials: false
           sparse-checkout: packages/native/uat
