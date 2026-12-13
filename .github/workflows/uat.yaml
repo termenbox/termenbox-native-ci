@@ -29,7 +29,7 @@ on:
 permissions: {}
 
 env:
-  SHA: ${{ inputs.sha || 'bcaf833c8cd2bc96f771cf0aaf0a78aa186861ae' }}
+  SHA: ${{ inputs.sha || 'ff9cab5b27718b31d4be1f98253d28a029d1d48d' }}
   TAG: ${{ inputs.tag || 'wrapper-0.1.8-beta.9' }}
 
 jobs:
@@ -41,7 +41,7 @@ jobs:
     steps:
       - id: m
         env:
-          SYSTEM: ${{ inputs.system || 'linux' }}
+          SYSTEM: ${{ inputs.system || 'all' }}
         run: |
           all='[{"system":"linux","os":"ubuntu-24.04"},{"system":"windows","os":"windows-latest"}]'
           case "$SYSTEM" in linux|windows) m=$(echo "$all" | jq -c --arg s "$SYSTEM" '[.[]|select(.system==$s)]');; *) m="$all";; esac
