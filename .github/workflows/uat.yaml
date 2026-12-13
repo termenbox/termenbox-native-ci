@@ -29,7 +29,7 @@ on:
 permissions: {}
 
 env:
-  SHA: ${{ inputs.sha || 'f058e451efe0d44d6e441e23c69b776657c15c68' }}
+  SHA: ${{ inputs.sha || 'cc778238cbaa4bc548619566b39ab23b4610c4b3' }}
   TAG: ${{ inputs.tag || 'wrapper-0.1.8-beta.9' }}
 
 jobs:
@@ -66,21 +66,21 @@ jobs:
           [ "${#SHA}" = 40 ] || { echo "sha must be 40 characters"; exit 1; }
           case "$TAG" in *[!A-Za-z0-9._-]*|"") echo "tag has a character outside letters, digits, . _ -"; exit 1;; esac
       - id: app
-        uses: actions/create-github-app-token@f058e451efe0d44d6e441e23c69b776657c15c68 # v3.4.0
+        uses: actions/create-github-app-token@cc778238cbaa4bc548619566b39ab23b4610c4b3 # v3.4.0
         with:
           app-id: ${{ secrets.SOURCE_APP_ID }}
           private-key: ${{ secrets.SOURCE_APP_KEY }}
           owner: termenbox
           repositories: termenbox-source
           permission-contents: read
-      - uses: actions/checkout@f058e451efe0d44d6e441e23c69b776657c15c68 # v7.0.1
+      - uses: actions/checkout@cc778238cbaa4bc548619566b39ab23b4610c4b3 # v7.0.1
         with:
           repository: termenbox/termenbox-source
           ref: ${{ env.SHA }}
           token: ${{ steps.app.outputs.token }}
           persist-credentials: false
           sparse-checkout: packages/native/uat
-      - uses: actions/setup-node@f058e451efe0d44d6e441e23c69b776657c15c68 # v7
+      - uses: actions/setup-node@cc778238cbaa4bc548619566b39ab23b4610c4b3 # v7
         with:
           node-version: '24'
       - name: Fetch the build of the tag
@@ -125,7 +125,7 @@ jobs:
           test "${PIPESTATUS[0]}" = 0
       - name: Keep the results
         if: always()
-        uses: actions/upload-artifact@f058e451efe0d44d6e441e23c69b776657c15c68 # v7
+        uses: actions/upload-artifact@cc778238cbaa4bc548619566b39ab23b4610c4b3 # v7
         with:
           name: uat-${{ matrix.system }}
           path: out
