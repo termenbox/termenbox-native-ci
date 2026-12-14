@@ -5,10 +5,6 @@ name: uat
 # termenbox-source), printing one line per check of the device check. No human sits at a desktop; the report says so.
 # Publishes nothing, signs nothing, holds no secret beyond the read-only source token.
 on:
-  # TEMP (remove before the merge): a workflow can be dispatched only once it is on main, so a push to this branch runs it
-  # with the fallbacks below until the owner merges.
-  push:
-    branches: [ci/uat-device-browser]
   workflow_dispatch:
     inputs:
       sha:
@@ -29,8 +25,8 @@ on:
 permissions: {}
 
 env:
-  SHA: ${{ inputs.sha || 'eb89dfbf5946ba54f2624b68ad8e34c77a3d32f5' }}
-  TAG: ${{ inputs.tag || 'wrapper-0.2.3-beta.5' }}
+  SHA: ${{ inputs.sha }}
+  TAG: ${{ inputs.tag }}
 
 jobs:
   plan:
@@ -41,7 +37,7 @@ jobs:
     steps:
       - id: m
         env:
-          SYSTEM: ${{ inputs.system || 'linux' }}
+          SYSTEM: ${{ inputs.system || 'all' }}
         run: |
           all='[{"system":"linux","os":"ubuntu-24.04"},{"system":"windows","os":"windows-latest"}]'
           case "$SYSTEM" in linux|windows) m=$(echo "$all" | jq -c --arg s "$SYSTEM" '[.[]|select(.system==$s)]');; *) m="$all";; esac
