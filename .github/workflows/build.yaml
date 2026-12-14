@@ -89,6 +89,15 @@ jobs:
           VITE_HOSTED_ORIGIN: ${{ inputs.channel == 'stable' && 'https://app.termenbox.dev' || format('https://{0}.app.termenbox.dev', inputs.channel) }}
           VITE_GITHUB_CLIENT_ID: ${{ inputs.channel == 'nightly' && vars.TERMENBOX_GITHUB_CLIENT_ID_NIGHTLY || inputs.channel == 'beta' && vars.TERMENBOX_GITHUB_CLIENT_ID_BETA || vars.TERMENBOX_GITHUB_CLIENT_ID }}
       - run: pnpm --filter termenbox-native run sync:electron
+      - name: Build the device browser host program for the AppImage
+        # Uses the stable Rust toolchain that the ubuntu-latest image ships (as compile-check does);
+        # the lockfile pins every crate, and the version is printed so a run shows which compiler built it.
+        run: |
+          rustc --version
+          cargo build --locked --release --manifest-path packages/native/browser-host/Cargo.toml --bin termenbox-browser-host
+          mkdir -p packages/native/electron/resources/bin
+          cp packages/native/browser-host/target/release/termenbox-browser-host packages/native/electron/resources/bin/
+          test -x packages/native/electron/resources/bin/termenbox-browser-host
       - name: Build the AppImage
         working-directory: packages/native/electron
         run: |
