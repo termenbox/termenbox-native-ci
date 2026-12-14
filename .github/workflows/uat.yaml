@@ -29,7 +29,7 @@ on:
 permissions: {}
 
 env:
-  SHA: ${{ inputs.sha || '0c2bae4f9bdab0163c18ecfde85b3a1d6b0f8501' }}
+  SHA: ${{ inputs.sha || '31e0010d746ba931ca025ea929c34a3a545abb90' }}
   TAG: ${{ inputs.tag || 'wrapper-0.2.3-beta.5' }}
 
 jobs:
