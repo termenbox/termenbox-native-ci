@@ -87,10 +87,12 @@ $b=[System.Windows.Forms.SystemInformation]::VirtualScreen; $i=New-Object System
 $g.CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size); $i.Save('${join(out, name + '-screen.png')}')`], { stdio: 'inherit' });
 
 async function run(exe, name) {
-  const app = spawn(exe, [], { stdio: 'inherit' });
+  const app = spawn(exe, [], { stdio: 'inherit', env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=9222' } });
   await record(name, 25000);
   log(`${name}: alive=${app.exitCode === null} bundle-stamp=${existsSync(join(data, 'bundle-stamp'))}`);
   shot(name);
+  const ps = spawnSync('powershell', ['-NoProfile', '-Command', `Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -notmatch '--type=' } | ForEach-Object { $_.CommandLine }; netstat -ano | Select-String 'LISTENING' | Select-String '127.0.0.1'`], { encoding: 'utf8' });
+  log(`${name}: processes ${ps.stdout}`);
   await probe(name);
   spawnSync('taskkill', ['/PID', String(app.pid)]);
   await sleep(5000);
@@ -100,7 +102,7 @@ async function run(exe, name) {
 }
 
 const key = 'HKCU\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments';
-for (const v of ['termenbox-tauri.exe', '*']) execFileSync('reg', ['add', key, '/v', v, '/t', 'REG_SZ', '/d', '--remote-debugging-port=9222', '/f']);
+for (const k of [key, key.replace('HKCU', 'HKLM')]) for (const v of ['termenbox-tauri.exe', 'dev.termenbox.app', '*']) execFileSync('reg', ['add', k, '/v', v, '/t', 'REG_SZ', '/d', '--remote-debugging-port=9222', '/f']);
 let exe = install(oldSetup);
 await run(exe, '1-old');
 await run(exe, '2-old');
