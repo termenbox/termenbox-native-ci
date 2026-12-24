@@ -94,6 +94,14 @@ async function run(exe, name) {
   const ps = spawnSync('powershell', ['-NoProfile', '-Command', `Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.CommandLine -notmatch '--type=' } | ForEach-Object { $_.CommandLine }; netstat -ano | Select-String 'LISTENING' | Select-String '127.0.0.1'`], { encoding: 'utf8' });
   log(`${name}: processes ${ps.stdout}`);
   await probe(name);
+  let ok = false;
+  try {
+    for (const t of (await (await fetch('http://127.0.0.1:9222/json/list')).json()).filter((t) => t.type === 'page' && t.url.startsWith('http://tauri.localhost/'))) {
+      await cdp(t, async (send) => { const r = await send('Runtime.evaluate', { expression: '(document.body?.innerText || "").length', returnByValue: true }); ok ||= r.result?.result?.value > 20; });
+    }
+  } catch {}
+  log(`VERDICT ${name}: ${ok ? 'renders' : 'WHITE'}`);
+  if (!ok && !name.includes('old')) process.exitCode = 1;
   spawnSync('taskkill', ['/PID', String(app.pid)]);
   await sleep(5000);
   spawnSync('taskkill', ['/F', '/T', '/PID', String(app.pid)]);
@@ -108,4 +116,4 @@ await run(exe, '1-old');
 await run(exe, '2-old');
 exe = install(newSetup);
 await run(exe, '3-new');
-await run(exe, '4-new');
+for (let i = 4; i <= 10; i++) await run(exe, `${i}-new`);
