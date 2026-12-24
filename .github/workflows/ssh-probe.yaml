@@ -15,7 +15,11 @@ permissions: {}
 
 env:
   SHA: ${{ inputs.sha }}
+  # The source's release profile, set here so the empty baseline program is built the same way.
   CARGO_PROFILE_RELEASE_STRIP: 'true'
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: s
+  CARGO_PROFILE_RELEASE_LTO: fat
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '1'
 
 jobs:
   android:
@@ -54,7 +58,7 @@ jobs:
           rustup target add aarch64-linux-android x86_64-linux-android
           cargo install cargo-ndk --version 4.1.2 --locked
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          cargo ndk -t arm64-v8a -t x86_64 -P 24 build --release -p termenbox-ssh --bin ssh-probe \
+          cargo ndk -t arm64-v8a -t x86_64 -P 24 build --locked --release -p termenbox-ssh --bin ssh-probe \
             --no-default-features --features "probe,$BACKEND"
           cargo new --quiet "$RUNNER_TEMP/hello"
           (cd "$RUNNER_TEMP/hello" && cargo ndk -t arm64-v8a -P 24 build --release)
@@ -89,6 +93,9 @@ jobs:
           api-level: 30
           arch: x86_64
           script: sh ${{ runner.temp }}/run.sh
+      - name: The sshd log
+        if: failure()
+        run: cat "$RUNNER_TEMP/sshd/log" || true
 
   ios:
     name: ios ${{ matrix.backend }}
@@ -122,10 +129,11 @@ jobs:
       - name: Build for the device and the simulator
         env:
           BACKEND: ${{ matrix.backend }}
+          IPHONEOS_DEPLOYMENT_TARGET: '16.4'
         run: |
           rustup target add aarch64-apple-ios aarch64-apple-ios-sim
           for t in aarch64-apple-ios aarch64-apple-ios-sim; do
-            cargo build --release --target "$t" -p termenbox-ssh --bin ssh-probe \
+            cargo build --locked --release --target "$t" -p termenbox-ssh --bin ssh-probe \
               --no-default-features --features "probe,$BACKEND"
           done
           cargo new --quiet "$RUNNER_TEMP/hello"
