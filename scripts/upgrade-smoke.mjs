@@ -55,13 +55,40 @@ async function probe(name) {
   }
 }
 
+async function record(name, ms) {
+  const seen = new Set(); const open = []; const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    let list = [];
+    try { list = await (await fetch('http://127.0.0.1:9222/json/list')).json(); } catch {}
+    for (const t of list) {
+      if (seen.has(t.id) || !t.webSocketDebuggerUrl) continue;
+      seen.add(t.id);
+      const tag = `${name} +${Date.now() - t0}ms ${t.type} ${t.url}`;
+      log(`${tag}: attached`);
+      const ws = new WebSocket(t.webSocketDebuggerUrl);
+      let id = 0;
+      ws.onopen = () => { for (const m of ['Page.enable', 'Network.enable', 'Log.enable', 'Runtime.enable']) ws.send(JSON.stringify({ id: ++id, method: m })); };
+      ws.onmessage = (m) => {
+        const j = JSON.parse(m.data), p = j.params ?? {}, at = `${name} +${Date.now() - t0}ms ${t.type}`;
+        if (j.method === 'Network.requestWillBeSent') log(`${at} request ${p.type} ${p.request.url.slice(0, 120)}`);
+        else if (j.method === 'Network.responseReceived') log(`${at} response ${p.response.status} sw=${p.response.fromServiceWorker} disk=${p.response.fromDiskCache} ${p.response.url.slice(0, 120)}`);
+        else if (j.method === 'Network.loadingFailed') log(`${at} failed ${p.type} ${p.errorText} canceled=${p.canceled}`);
+        else if (/frameNavigated|loadEventFired|consoleAPICalled|exceptionThrown|entryAdded/.test(j.method ?? '')) log(`${at} ${j.method} ${JSON.stringify(p).slice(0, 400)}`);
+      };
+      open.push(ws);
+    }
+    await sleep(100);
+  }
+  for (const ws of open) ws.close();
+}
+
 const shot = (name) => spawnSync('powershell', ['-NoProfile', '-Command', `Add-Type -AssemblyName System.Windows.Forms,System.Drawing
 $b=[System.Windows.Forms.SystemInformation]::VirtualScreen; $i=New-Object System.Drawing.Bitmap $b.Width,$b.Height; $g=[System.Drawing.Graphics]::FromImage($i)
 $g.CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size); $i.Save('${join(out, name + '-screen.png')}')`], { stdio: 'inherit' });
 
 async function run(exe, name) {
-  const app = spawn(exe, [], { stdio: 'inherit', env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=9222' } });
-  await sleep(25000);
+  const app = spawn(exe, [], { stdio: 'inherit' });
+  await record(name, 25000);
   log(`${name}: alive=${app.exitCode === null} bundle-stamp=${existsSync(join(data, 'bundle-stamp'))}`);
   shot(name);
   await probe(name);
@@ -72,6 +99,8 @@ async function run(exe, name) {
   await sleep(5000);
 }
 
+const key = 'HKCU\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments';
+for (const v of ['termenbox-tauri.exe', '*']) execFileSync('reg', ['add', key, '/v', v, '/t', 'REG_SZ', '/d', '--remote-debugging-port=9222', '/f']);
 let exe = install(oldSetup);
 await run(exe, '1-old');
 await run(exe, '2-old');
