@@ -77,3 +77,6 @@ jobs:
       - name: Test the browser-host crate
         working-directory: packages/native/browser-host
         run: cargo test --locked --color never
+      - name: Test the shell's logic crate
+        working-directory: packages/native/tauri/logic
+        run: cargo test --locked --color never
