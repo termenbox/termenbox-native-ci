@@ -1,0 +1,150 @@
+name: ssh-probe
+
+# Manual only. R177 step 0.2 (termenbox-source docs/plans/ssh-server-add.md): cross-builds the SSH probe for Android
+# and iOS with one russh crypto backend each, runs it in the emulator and the simulator against an sshd on the runner,
+# and prints the bytes it adds. Publishes nothing, signs nothing, holds no secret beyond the read-only source token.
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full 40-character commit of termenbox-source
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  SHA: ${{ inputs.sha }}
+  CARGO_PROFILE_RELEASE_STRIP: 'true'
+
+jobs:
+  android:
+    name: android ${{ matrix.backend }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [ring, aws-lc-rs]
+    steps:
+      - name: Validate the input
+        run: |
+          case "$SHA" in *[!0-9a-f]*|"") echo "sha must be lowercase hex"; exit 1;; esac
+          [ "${#SHA}" = 40 ] || { echo "sha must be 40 characters"; exit 1; }
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.SOURCE_APP_ID }}
+          private-key: ${{ secrets.SOURCE_APP_KEY }}
+          owner: termenbox
+          repositories: termenbox-source
+          permission-contents: read
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: termenbox/termenbox-source
+          ref: ${{ inputs.sha }}
+          token: ${{ steps.app.outputs.token }}
+          persist-credentials: false
+      - name: Build for arm64 (phones) and x86_64 (the emulator)
+        env:
+          BACKEND: ${{ matrix.backend }}
+        run: |
+          rustup target add aarch64-linux-android x86_64-linux-android
+          cargo install cargo-ndk --version 4.1.2 --locked
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          cargo ndk -t arm64-v8a -t x86_64 -P 24 build --release -p termenbox-ssh --bin ssh-probe \
+            --no-default-features --features "probe,$BACKEND"
+          cargo new --quiet "$RUNNER_TEMP/hello"
+          (cd "$RUNNER_TEMP/hello" && cargo ndk -t arm64-v8a -P 24 build --release)
+          probe=$(stat -c %s target/aarch64-linux-android/release/ssh-probe)
+          hello=$(stat -c %s "$RUNNER_TEMP/hello/target/aarch64-linux-android/release/hello")
+          echo "size android-arm64 $BACKEND probe=$probe hello=$hello added=$((probe - hello))" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Start an sshd on the runner
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq openssh-server
+          d="$RUNNER_TEMP/sshd" && mkdir -p "$d" && chmod 700 "$d"
+          ssh-keygen -q -t ed25519 -N '' -f "$d/host"
+          ssh-keygen -q -t ed25519 -N '' -f "$d/user"
+          cp "$d/user.pub" "$d/authorized_keys"
+          printf '%s\n' "Port 2222" "ListenAddress 127.0.0.1" "HostKey $d/host" "AuthorizedKeysFile $d/authorized_keys" \
+            "PidFile $d/pid" "UsePAM no" "StrictModes no" "PasswordAuthentication no" >"$d/config"
+          sudo mkdir -p /run/sshd
+          /usr/sbin/sshd -f "$d/config" -E "$d/log"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          # 10.0.2.2 is the runner's loopback, seen from the emulator.
+          printf '%s\n' 'set -e' 't=/data/local/tmp' \
+            'adb push target/x86_64-linux-android/release/ssh-probe $t/ssh-probe' \
+            "adb push $d/user \$t/user" "adb push $d/host.pub \$t/host.pub" \
+            'adb shell chmod 755 $t/ssh-probe' \
+            "adb shell \$t/ssh-probe 10.0.2.2 2222 $(id -un) \$t/user \$t/host.pub | grep -x probe-ok" \
+            >"$RUNNER_TEMP/run.sh"
+      - name: Run it in the emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 30
+          arch: x86_64
+          script: sh ${{ runner.temp }}/run.sh
+
+  ios:
+    name: ios ${{ matrix.backend }}
+    runs-on: macos-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [ring, aws-lc-rs]
+    steps:
+      - name: Validate the input
+        run: |
+          case "$SHA" in *[!0-9a-f]*|"") echo "sha must be lowercase hex"; exit 1;; esac
+          [ "${#SHA}" = 40 ] || { echo "sha must be 40 characters"; exit 1; }
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.SOURCE_APP_ID }}
+          private-key: ${{ secrets.SOURCE_APP_KEY }}
+          owner: termenbox
+          repositories: termenbox-source
+          permission-contents: read
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: termenbox/termenbox-source
+          ref: ${{ inputs.sha }}
+          token: ${{ steps.app.outputs.token }}
+          persist-credentials: false
+      - name: Build for the device and the simulator
+        env:
+          BACKEND: ${{ matrix.backend }}
+        run: |
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+          for t in aarch64-apple-ios aarch64-apple-ios-sim; do
+            cargo build --release --target "$t" -p termenbox-ssh --bin ssh-probe \
+              --no-default-features --features "probe,$BACKEND"
+          done
+          cargo new --quiet "$RUNNER_TEMP/hello"
+          (cd "$RUNNER_TEMP/hello" && cargo build --release --target aarch64-apple-ios)
+          probe=$(stat -f %z target/aarch64-apple-ios/release/ssh-probe)
+          hello=$(stat -f %z "$RUNNER_TEMP/hello/target/aarch64-apple-ios/release/hello")
+          echo "size ios-arm64 $BACKEND probe=$probe hello=$hello added=$((probe - hello))" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Run it in the simulator against an sshd on the runner
+        run: |
+          d="$RUNNER_TEMP/sshd" && mkdir -p "$d" && chmod 700 "$d"
+          ssh-keygen -q -t ed25519 -N '' -f "$d/host"
+          ssh-keygen -q -t ed25519 -N '' -f "$d/user"
+          cp "$d/user.pub" "$d/authorized_keys"
+          printf '%s\n' "Port 2222" "ListenAddress 127.0.0.1" "HostKey $d/host" "AuthorizedKeysFile $d/authorized_keys" \
+            "PidFile $d/pid" "UsePAM no" "StrictModes no" "PasswordAuthentication no" >"$d/config"
+          /usr/sbin/sshd -f "$d/config" -E "$d/log"
+          udid=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          out=$(xcrun simctl spawn "$udid" "$PWD/target/aarch64-apple-ios-sim/release/ssh-probe" \
+            127.0.0.1 2222 "$(id -un)" "$d/user" "$d/host.pub") || { cat "$d/log"; exit 1; }
+          echo "$out" | grep -x probe-ok
