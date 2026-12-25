@@ -5,6 +5,11 @@ name: ssh-e2e
 # prompts), reads both packages (NOTICES, the SSH program, the hook only in the e2e one), then adds a server over SSH
 # through the e2e AppImage against the sshd pair of the source's scripts/ssh-fixture.sh, with the server of the same
 # commit. Publishes nothing, signs nothing, holds no secret beyond the read-only source token.
+#
+# Step 3.2 adds the Windows app (Tauri): the same two builds (the hook is a cargo feature there), the same reading
+# (NOTICES in the installed folder, the installer under the 20 MB gate of decision 0301, the hook only in the e2e
+# program) and the same test. The SSH hosts and the server are Linux, so on the Windows runner they run in a WSL 1
+# distribution, which shares 127.0.0.1 with Windows; the server is built by a Linux job of this run.
 on:
   workflow_dispatch:
     inputs:
@@ -12,6 +17,11 @@ on:
         description: Full 40-character commit of termenbox-source
         required: true
         type: string
+      system:
+        description: Which app to test
+        type: choice
+        default: all
+        options: [all, linux, windows]
 
 permissions: {}
 
@@ -20,6 +30,7 @@ env:
 
 jobs:
   linux:
+    if: inputs.system != 'windows'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -113,5 +124,165 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ssh-e2e-linux
+          path: out
+          if-no-files-found: warn
+
+  # The server the Windows test installs on its Linux host: a debug build of the same commit, as in the Linux job.
+  server:
+    if: inputs.system != 'linux'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Validate the input
+        run: |
+          case "$SHA" in *[!0-9a-f]*|"") echo "sha must be lowercase hex"; exit 1;; esac
+          [ "${#SHA}" = 40 ] || { echo "sha must be 40 characters"; exit 1; }
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.SOURCE_APP_ID }}
+          private-key: ${{ secrets.SOURCE_APP_KEY }}
+          owner: termenbox
+          repositories: termenbox-source
+          permission-contents: read
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: termenbox/termenbox-source
+          ref: ${{ inputs.sha }}
+          token: ${{ steps.app.outputs.token }}
+          persist-credentials: false
+      - run: cargo build --locked -p termenbox-server --bin termenbox-server
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ssh-e2e-server
+          path: target/debug/termenbox-server
+          if-no-files-found: error
+          retention-days: 1
+
+  windows:
+    needs: server
+    # Pinned: the test rests on this image's WSL 1.
+    runs-on: windows-2022
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.SOURCE_APP_ID }}
+          private-key: ${{ secrets.SOURCE_APP_KEY }}
+          owner: termenbox
+          repositories: termenbox-source
+          permission-contents: read
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: termenbox/termenbox-source
+          ref: ${{ inputs.sha }}
+          token: ${{ steps.app.outputs.token }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+      - run: pnpm install --frozen-lockfile
+      # No channel and no OAuth client id: the stable defaults, as in the Linux job.
+      - run: pnpm --filter termenbox-client run build
+      - name: Icons, and no source maps
+        run: |
+          pnpm --filter termenbox-native run build:assets
+          mkdir -p packages/native/tauri/src-tauri/icons
+          cp packages/native/electron/assets/appIcon.ico packages/native/tauri/src-tauri/icons/icon.ico
+          node packages/native/scripts/strip-maps.mjs packages/client/dist
+      - name: Build the e2e program and the release installer
+        working-directory: packages/native/tauri/src-tauri
+        run: |
+          # The e2e program first: the same build with the prompts' test hook. It is never bundled, kept or published.
+          npx --yes @tauri-apps/cli@2.8.4 build --no-bundle --features ssh-test-hook
+          mkdir -p "$RUNNER_TEMP/e2e"
+          cp target/release/termenbox-tauri.exe "$RUNNER_TEMP/e2e/Termenbox-e2e.exe"
+          # Then the release build, as the build workflow makes it.
+          npx --yes @tauri-apps/cli@2.8.4 build --config '{"bundle":{"windows":{"webviewInstallMode":{"type":"embedBootstrapper"}}}}'
+      - name: Install the release
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem "packages\native\tauri\src-tauri\target\release\bundle\nsis\*.exe" | Select-Object -First 1
+          $p = Start-Process -FilePath $setup.FullName -ArgumentList "/S" -Wait -PassThru
+          Write-Host "installer exit code $($p.ExitCode)"
+          Start-Sleep -Seconds 20
+          Get-ChildItem -Path "$env:LOCALAPPDATA\Termenbox" -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "installed $($_.Name)" }
+      - name: Read both programs
+        run: |
+          mkdir -p out
+          {
+            rel=packages/native/tauri/src-tauri/target/release
+            setup=$(ls "$rel"/bundle/nsis/*.exe | head -n 1)
+            size=$(wc -c < "$setup")
+            echo "Windows installer: $((size / 1024)) KB"
+            [ "$size" -le 20971520 ] || { echo "FAIL the installer is over the 20 MB gate (decision 0301)"; exit 1; }
+            installed="$(cygpath -u "$LOCALAPPDATA")/Termenbox"
+            [ -s "$installed/NOTICES" ] || { echo "FAIL the installed app holds no NOTICES"; exit 1; }
+            grep -q russh "$installed/NOTICES" || { echo "FAIL NOTICES does not list the SSH library"; exit 1; }
+            echo "ok   the installed app holds NOTICES, which lists the SSH library"
+            # The hook reads one variable; its name is in the e2e program and in no release program.
+            grep -a -q TERMENBOX_SSH_TEST "$RUNNER_TEMP/e2e/Termenbox-e2e.exe" || { echo "FAIL the e2e program holds no test hook"; exit 1; }
+            ls "$installed"/*.exe >/dev/null || { echo "FAIL no installed program was found"; exit 1; }
+            for exe in "$rel/termenbox-tauri.exe" "$installed"/*.exe; do
+              if grep -a -q TERMENBOX_SSH_TEST "$exe"; then echo "FAIL the test hook is in $exe"; exit 1; fi
+            done
+            echo "ok   the test hook is in the e2e program only"
+          } 2>&1 | tee out/packages.txt
+          test "${PIPESTATUS[0]}" = 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ssh-e2e-server
+          path: server
+      - name: The SSH hosts, in a WSL 1 distribution
+        shell: pwsh
+        env:
+          # Ubuntu's own image for WSL, over TLS from Canonical; the job holds no secret it could reach.
+          ROOTFS: https://cloud-images.ubuntu.com/wsl/releases/24.04/current/ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz
+        run: |
+          function InWsl([string]$p) { $q = $p -replace '\\', '/'; "/mnt/" + $q.Substring(0, 1).ToLower() + $q.Substring(2) }
+          wsl --status
+          curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP\rootfs.tar.gz" $env:ROOTFS
+          if ($LASTEXITCODE -ne 0) { Write-Error "the distribution's image did not download"; exit 1 }
+          wsl --import e2e "$env:RUNNER_TEMP\wsl-e2e" "$env:RUNNER_TEMP\rootfs.tar.gz" --version 1
+          if ($LASTEXITCODE -ne 0) { Write-Error "the distribution was not imported"; exit 1 }
+          wsl --list --verbose
+          # The fixture's file holds its password and passphrase: it goes to the runner's temporary folder, never to out.
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\ssh-fixture" | Out-Null
+          wsl -d e2e -u root -- env CI=true sh (InWsl "$env:GITHUB_WORKSPACE\packages\native\uat\ssh-hosts-wsl.sh") (InWsl "$env:RUNNER_TEMP\ssh-fixture")
+          if ($LASTEXITCODE -ne 0) { Write-Error "the SSH hosts did not start (exit $LASTEXITCODE)"; exit 1 }
+          if (-not (Test-Path "$env:RUNNER_TEMP\ssh-fixture\fixture.json")) { Write-Error "no fixture file"; exit 1 }
+          "TERMENBOX_SSH_FIXTURE=$env:RUNNER_TEMP\ssh-fixture\fixture.json" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "TERMENBOX_SSH_WSL=e2e" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Add a server over SSH through the app
+        run: |
+          node packages/native/uat/ssh-add.mjs "$RUNNER_TEMP/e2e/Termenbox-e2e.exe" "$PWD/server/termenbox-server" "$PWD/out" 2>&1 | tee out/run.log
+          test "${PIPESTATUS[0]}" = 0
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### ssh-e2e on Windows at \`$SHA\`"
+            echo '```'
+            cat out/packages.txt out/results.txt 2>/dev/null || echo "no results were written"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      # What is kept is public, as in the Linux job: the checks, the prompts the app drew, the app's own output and,
+      # after a failure, a screenshot. The fixture's password and passphrase are not in it.
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ssh-e2e-windows
           path: out
           if-no-files-found: warn
