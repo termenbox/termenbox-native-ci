@@ -1,0 +1,109 @@
+name: ssh-e2e
+
+# Manual only. R177 step 3.1 (termenbox-source docs/plans/ssh-server-add.md): builds the Linux app of a source commit
+# twice, as the release package and as the e2e package (the one that holds the test hook answering the app's SSH
+# prompts), reads both packages (NOTICES, the SSH program, the hook only in the e2e one), then adds a server over SSH
+# through the e2e AppImage against the sshd pair of the source's scripts/ssh-fixture.sh, with the server of the same
+# commit. Publishes nothing, signs nothing, holds no secret beyond the read-only source token.
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Full 40-character commit of termenbox-source
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  SHA: ${{ inputs.sha }}
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Validate the input
+        run: |
+          case "$SHA" in *[!0-9a-f]*|"") echo "sha must be lowercase hex"; exit 1;; esac
+          [ "${#SHA}" = 40 ] || { echo "sha must be 40 characters"; exit 1; }
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.SOURCE_APP_ID }}
+          private-key: ${{ secrets.SOURCE_APP_KEY }}
+          owner: termenbox
+          repositories: termenbox-source
+          permission-contents: read
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: termenbox/termenbox-source
+          ref: ${{ inputs.sha }}
+          token: ${{ steps.app.outputs.token }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter termenbox-client run build
+      - run: pnpm --filter termenbox-native run sync:electron
+      - name: Build the programs the app carries, and the server the test installs
+        # The stable Rust toolchain of the runner image, as the build workflow uses; the lockfiles pin every crate.
+        # The server is a debug build: it is the test's stand-in for an installed server and ships nowhere.
+        run: |
+          rustc --version
+          cargo build --locked --release --manifest-path packages/native/browser-host/Cargo.toml --bin termenbox-browser-host
+          cargo build --locked --release -p termenbox-ssh --bin termenbox-ssh-stdio
+          cargo build --locked -p termenbox-server --bin termenbox-server
+          mkdir -p packages/native/electron/resources/bin
+          cp packages/native/browser-host/target/release/termenbox-browser-host target/release/termenbox-ssh-stdio packages/native/electron/resources/bin/
+          test -x packages/native/electron/resources/bin/termenbox-ssh-stdio
+          test -x target/debug/termenbox-server
+      - name: Build the release package and the e2e package
+        working-directory: packages/native/electron
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+          npm run electron:make
+          npm run electron:make-e2e
+      - name: Read both packages
+        working-directory: packages/native/electron
+        run: |
+          # The release AppImage itself is unpacked and read, not only the folder it was made from.
+          mkdir -p ../../../out && cd dist && chmod +x ./*.AppImage && ./*.AppImage --appimage-extract >/dev/null && cd ..
+          {
+            echo "release AppImage:"; node scripts/check-package.mjs dist/squashfs-root release
+            echo "e2e package:"; node scripts/check-package.mjs dist-e2e/linux-unpacked e2e
+          } 2>&1 | tee ../../../out/packages.txt
+          test "${PIPESTATUS[0]}" = 0
+          ls -l dist/*.AppImage dist-e2e/*.AppImage | awk '{print $5, $9}' | tee -a ../../../out/packages.txt
+      - name: The SSH hosts
+        run: sh scripts/ssh-fixture.sh
+      - name: Add a server over SSH through the app
+        run: |
+          sudo apt-get install -y -qq xvfb >/dev/null
+          app=$(ls "$PWD"/packages/native/electron/dist-e2e/*.AppImage | head -1)
+          chmod +x "$app"
+          xvfb-run -a -s "-screen 0 1280x800x24" node packages/native/uat/ssh-add.mjs "$app" "$PWD/target/debug/termenbox-server" "$PWD/out" 2>&1 | tee out/run.log
+          test "${PIPESTATUS[0]}" = 0
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### ssh-e2e at \`$SHA\`"
+            echo '```'
+            cat out/packages.txt out/results.txt 2>/dev/null || echo "no results were written"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ssh-e2e-linux
+          path: out
+          if-no-files-found: warn

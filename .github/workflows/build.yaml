@@ -98,11 +98,28 @@ jobs:
           mkdir -p packages/native/electron/resources/bin
           cp packages/native/browser-host/target/release/termenbox-browser-host packages/native/electron/resources/bin/
           test -x packages/native/electron/resources/bin/termenbox-browser-host
+      - name: Build the SSH program for the AppImage
+        # R177 3.1: the app adds a server over SSH through this program. A source commit from before it has no such
+        # program and builds as it did.
+        run: |
+          [ -f packages/ssh/src/bin/termenbox-ssh-stdio.rs ] || { echo "this commit has no SSH program"; exit 0; }
+          cargo build --locked --release -p termenbox-ssh --bin termenbox-ssh-stdio
+          cp target/release/termenbox-ssh-stdio packages/native/electron/resources/bin/
+          test -x packages/native/electron/resources/bin/termenbox-ssh-stdio
       - name: Build the AppImage
         working-directory: packages/native/electron
+        env:
+          # The install command the app gives its SSH program is the channel's (gen-install-command.mjs reads this).
+          VITE_HOSTED_ORIGIN: ${{ inputs.channel == 'stable' && 'https://app.termenbox.dev' || format('https://{0}.app.termenbox.dev', inputs.channel) }}
         run: |
           npm ci --no-audit --no-fund
           npm run electron:make
+      - name: Read the package
+        # NOTICES, the SSH program, and no test hook for the SSH prompts in what is released.
+        working-directory: packages/native/electron
+        run: |
+          [ -f scripts/check-package.mjs ] || { echo "this commit has no package check"; exit 0; }
+          node scripts/check-package.mjs dist/linux-unpacked release
       - name: Collect
         run: |
           mkdir -p out
