@@ -50,6 +50,8 @@ jobs:
         with:
           node-version: '24'
       - run: pnpm install --frozen-lockfile
+      # No channel and no OAuth client id: the stable defaults. The test mints its own certificate and replaces the
+      # install command, so the package read below is the release's files, not the release's channel.
       - run: pnpm --filter termenbox-client run build
       - run: pnpm --filter termenbox-native run sync:electron
       - name: Build the programs the app carries, and the server the test installs
@@ -75,7 +77,8 @@ jobs:
         working-directory: packages/native/electron
         run: |
           # The release AppImage itself is unpacked and read, not only the folder it was made from.
-          mkdir -p ../../../out && cd dist && chmod +x ./*.AppImage && ./*.AppImage --appimage-extract >/dev/null && cd ..
+          mkdir -p ../../../out
+          (cd dist; chmod +x ./*.AppImage; ./*.AppImage --appimage-extract >/dev/null)
           {
             echo "release AppImage:"; node scripts/check-package.mjs dist/squashfs-root release
             echo "e2e package:"; node scripts/check-package.mjs dist-e2e/linux-unpacked e2e
@@ -86,10 +89,12 @@ jobs:
         run: sh scripts/ssh-fixture.sh
       - name: Add a server over SSH through the app
         run: |
-          sudo apt-get install -y -qq xvfb >/dev/null
+          # No FUSE: the AppImage is run with --appimage-extract-and-run. A window manager, as in uat.
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb openbox
           app=$(ls "$PWD"/packages/native/electron/dist-e2e/*.AppImage | head -1)
           chmod +x "$app"
-          xvfb-run -a -s "-screen 0 1280x800x24" node packages/native/uat/ssh-add.mjs "$app" "$PWD/target/debug/termenbox-server" "$PWD/out" 2>&1 | tee out/run.log
+          xvfb-run -a -s "-screen 0 1280x800x24" bash -c '(openbox &); sleep 2; node packages/native/uat/ssh-add.mjs "$0" "$1" "$2"' "$app" "$PWD/target/debug/termenbox-server" "$PWD/out" 2>&1 | tee out/run.log
           test "${PIPESTATUS[0]}" = 0
       - name: Summary
         if: always()
@@ -100,6 +105,9 @@ jobs:
             cat out/packages.txt out/results.txt 2>/dev/null || echo "no results were written"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      # What is kept is public: the checks, the prompts the app drew (the fixture's hosts and key fingerprints), the
+      # app's own output and, after a failure, a screenshot, which may show the pairing link of the throwaway server
+      # on 127.0.0.1. The fixture's password and passphrase are not in it.
       - name: Keep the results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
