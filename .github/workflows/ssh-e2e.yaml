@@ -264,6 +264,21 @@ jobs:
           if (-not (Test-Path "$env:RUNNER_TEMP\ssh-fixture\fixture.json")) { Write-Error "no fixture file"; exit 1 }
           "TERMENBOX_SSH_FIXTURE=$env:RUNNER_TEMP\ssh-fixture\fixture.json" | Out-File -FilePath $env:GITHUB_ENV -Append
           "TERMENBOX_SSH_WSL=e2e" | Out-File -FilePath $env:GITHUB_ENV -Append
+      # The image's WebView2 was Chromium 131 (run 51829069333), which has no Ed25519: the page then refuses every
+      # pairing link as not valid. Microsoft's own evergreen installer brings the current runtime, as a person's
+      # machine has it; the step fails with the version when it is still too old.
+      - name: A current WebView2
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          Write-Host "WebView2 before: $((Get-ItemProperty $key -ErrorAction SilentlyContinue).pv)"
+          curl.exe -fsSL --retry 3 -o "$env:RUNNER_TEMP\webview2-setup.exe" "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
+          if ($LASTEXITCODE -ne 0) { Write-Error "the WebView2 installer did not download"; exit 1 }
+          $p = Start-Process -FilePath "$env:RUNNER_TEMP\webview2-setup.exe" -ArgumentList "/silent", "/install" -Wait -PassThru
+          Write-Host "installer exit code $($p.ExitCode)"
+          $now = (Get-ItemProperty $key -ErrorAction SilentlyContinue).pv
+          Write-Host "WebView2 after: $now"
+          if (-not $now -or [int]($now.Split('.')[0]) -lt 137) { Write-Error "WebView2 $now has no Ed25519 (137 or later has)"; exit 1 }
       - name: Add a server over SSH through the app
         run: |
           node packages/native/uat/ssh-add.mjs "$RUNNER_TEMP/e2e/Termenbox-e2e.exe" "$PWD/server/termenbox-server" "$PWD/out" 2>&1 | tee out/run.log
