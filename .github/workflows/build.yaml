@@ -54,6 +54,26 @@ jobs:
             stable:wrapper-*) ;;
             *) echo "channel $CHANNEL needs a tag wrapper-X.Y.Z-$CHANNEL[.N], got $TAG"; exit 1 ;;
           esac
+      # A shell is signed with the app's real key and holds the owner's session, so only a commit that was merged may
+      # be built: it must be on the source's develop or master. A branch commit is refused before any build job starts.
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.SOURCE_APP_ID }}
+          private-key: ${{ secrets.SOURCE_APP_KEY }}
+          owner: termenbox
+          repositories: termenbox-source
+          permission-contents: read
+      - name: Refuse a commit that is not on develop or master
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          for branch in develop master; do
+            # "ahead" or "identical": the branch contains the commit.
+            status=$(gh api "repos/termenbox/termenbox-source/compare/$SHA...$branch?per_page=1" --jq .status) || status=unknown
+            case "$status" in ahead|identical) echo "$SHA is on $branch"; exit 0 ;; esac
+          done
+          echo "$SHA is not on develop or master of the source"; exit 1
 
   linux:
     needs: check-input
