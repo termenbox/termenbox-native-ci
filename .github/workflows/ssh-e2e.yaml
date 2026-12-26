@@ -393,9 +393,10 @@ jobs:
             unzip -p "$RUNNER_TEMP/release.apk" assets/NOTICES | grep '^russh [0-9]' > /dev/null || { echo "FAIL the release APK holds no NOTICES that lists the SSH library"; exit 1; }
             # russh is also in the other crates' sets; jni is only in the phone crate's.
             unzip -p "$RUNNER_TEMP/release.apk" assets/NOTICES | grep '^jni [0-9]' > /dev/null || { echo "FAIL NOTICES does not list the phone SSH library's crates"; exit 1; }
+            unzip -p "$RUNNER_TEMP/release.apk" assets/NOTICES | grep '^androidx.biometric:biometric ' > /dev/null || { echo "FAIL NOTICES does not list the Android Gradle modules"; exit 1; }
             echo "ok   the release APK holds NOTICES, which lists the SSH library"
             # The hook reads one file; its name is in the hook's class only.
-            has_hook() { unzip -p "$1" 'classes*.dex' | grep -a -q 'ssh-test.json'; }
+            has_hook() { unzip -p "$1" 'classes*.dex' | grep -a 'ssh-test.json' > /dev/null; }
             has_hook "$RUNNER_TEMP/e2e.apk" || { echo "FAIL the e2e APK holds no test hook"; exit 1; }
             if has_hook "$RUNNER_TEMP/release.apk"; then echo "FAIL the test hook is in the release APK"; exit 1; fi
             echo "ok   the test hook is in the e2e APK only"

@@ -296,6 +296,7 @@ jobs:
           grep -q '^russh [0-9]' "$RUNNER_TEMP/NOTICES" || { echo "NOTICES does not list the SSH library"; exit 1; }
           # russh is also in the other crates' sets; jni is only in the phone crate's.
           grep -q '^jni [0-9]' "$RUNNER_TEMP/NOTICES" || { echo "NOTICES does not list the phone SSH library's crates"; exit 1; }
+          grep -q '^androidx.biometric:biometric ' "$RUNNER_TEMP/NOTICES" || { echo "NOTICES does not list the Android Gradle modules"; exit 1; }
       - name: The merged manifest claims the channel's app-link host only
         run: |
           HOST="${VITE_HOSTED_ORIGIN#https://}"
