@@ -391,6 +391,8 @@ jobs:
             done
             echo "ok   both APKs hold the SSH library for both phone ABIs"
             unzip -p "$RUNNER_TEMP/release.apk" assets/NOTICES | grep '^russh [0-9]' > /dev/null || { echo "FAIL the release APK holds no NOTICES that lists the SSH library"; exit 1; }
+            # russh is also in the other crates' sets; jni is only in the phone crate's.
+            unzip -p "$RUNNER_TEMP/release.apk" assets/NOTICES | grep '^jni [0-9]' > /dev/null || { echo "FAIL NOTICES does not list the phone SSH library's crates"; exit 1; }
             echo "ok   the release APK holds NOTICES, which lists the SSH library"
             # The hook reads one file; its name is in the hook's class only.
             has_hook() { unzip -p "$1" 'classes*.dex' | grep -a -q 'ssh-test.json'; }
@@ -426,11 +428,12 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-      # A current image: the client needs a WebView with Ed25519 (Chromium 137 or later) to read a pairing link.
+      # A current image: the client needs a WebView with Ed25519 (Chromium 137 or later) to read a pairing link. The
+      # API 36 image has 133 (run 51940978952); the test fails with the version when the image's is still too old.
       - name: Add a server over SSH through the app, in an emulator
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
-          api-level: 36
+          api-level: "37.0"
           target: google_apis
           arch: x86_64
           script: node packages/native/uat/ssh-add-android.mjs "$RUNNER_TEMP/e2e.apk" "$PWD/server/termenbox-server" "$PWD/out"

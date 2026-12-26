@@ -294,6 +294,8 @@ jobs:
           apk=$(ls packages/native/android/app/build/outputs/apk/release/*.apk | head -1)
           unzip -p "$apk" assets/NOTICES > "$RUNNER_TEMP/NOTICES" || { echo "the APK holds no NOTICES"; exit 1; }
           grep -q '^russh [0-9]' "$RUNNER_TEMP/NOTICES" || { echo "NOTICES does not list the SSH library"; exit 1; }
+          # russh is also in the other crates' sets; jni is only in the phone crate's.
+          grep -q '^jni [0-9]' "$RUNNER_TEMP/NOTICES" || { echo "NOTICES does not list the phone SSH library's crates"; exit 1; }
       - name: The merged manifest claims the channel's app-link host only
         run: |
           HOST="${VITE_HOSTED_ORIGIN#https://}"
