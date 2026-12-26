@@ -555,13 +555,23 @@ jobs:
       # No channel and no OAuth client id: the stable defaults, as in the other jobs.
       - run: pnpm --filter termenbox-client run build
       - run: pnpm --filter termenbox-native run sync:ios
+      # Saved right after the build and not by a post step, which a failing test would skip.
+      - id: rust
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            packages/native/phone-ssh/target
+          key: ssh-ios-rust-v1-${{ hashFiles('packages/native/phone-ssh/Cargo.lock') }}
+          restore-keys: ssh-ios-rust-v1-
       - name: The SSH library, for the iPhone and the simulator
         run: |
           rustc --version
           xcodebuild -version
           rustup target add aarch64-apple-ios x86_64-apple-ios
           crate=packages/native/phone-ssh
-          cargo test --locked --manifest-path "$crate/Cargo.toml"
+          # The crate's own tests run in the Android job: they are the same on every host.
           for t in aarch64-apple-ios x86_64-apple-ios; do
             # The note names the system libraries the app must link; the project names them in OTHER_LDFLAGS.
             cargo rustc --locked --release --manifest-path "$crate/Cargo.toml" --target "$t" --lib --crate-type staticlib -- --print native-static-libs
@@ -571,6 +581,14 @@ jobs:
           # simulator is x86_64, so its library goes to that path.
           mkdir -p "$crate/target/aarch64-apple-ios-sim/release"
           cp "$crate/target/x86_64-apple-ios/release/libtermenbox_phone_ssh.a" "$crate/target/aarch64-apple-ios-sim/release/"
+      - if: steps.rust.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            packages/native/phone-ssh/target
+          key: ssh-ios-rust-v1-${{ hashFiles('packages/native/phone-ssh/Cargo.lock') }}
       - name: The release app for the device, and the e2e app for the simulator
         working-directory: packages/native/ios/App
         run: |
@@ -644,7 +662,7 @@ jobs:
           df -h /
           limactl list || true
           tail -n 40 "$HOME/.lima/$TERMENBOX_SSH_VM"/*.log || true
-          limactl shell --workdir / "$TERMENBOX_SSH_VM" sudo sh -c 'tail -n 60 /tmp/ssh-fixture.*/sshd_*.log; ss -lntup' || true
+          limactl shell --workdir / "$TERMENBOX_SSH_VM" sudo sh -c 'tail -n 60 /tmp/ssh-hosts/sshd_*.log; ss -lntup' || true
       # Last, so that a list that is behind still leaves the e2e's result and the inputs to make it from.
       - name: NOTICES lists the iOS app's Swift packages
         if: success() || failure()
