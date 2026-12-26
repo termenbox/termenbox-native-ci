@@ -439,6 +439,8 @@ jobs:
           # This image did not boot within 600 s on the default two cores (run 51954342954).
           cores: 4
           ram-size: 4096M
+          # The default partition has no room for the app on this image (run 51962383737).
+          disk-size: 8192M
           emulator-boot-timeout: 900
           script: node packages/native/uat/ssh-add-android.mjs "$RUNNER_TEMP/e2e.apk" "$PWD/server/termenbox-server" "$PWD/out"
       - name: Summary
