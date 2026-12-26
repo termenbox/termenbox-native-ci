@@ -252,6 +252,17 @@ jobs:
           ' "$f"
           echo "native push: on" | tee -a "$GITHUB_STEP_SUMMARY"
       - run: pnpm --filter termenbox-native run sync:android
+      # SSH from the app (source plan ssh-server-add 3.4): the library Gradle packs into the APK. A source commit from
+      # before it has no such crate. ssh-e2e.yaml holds the lock file to what is committed.
+      - name: The SSH library
+        run: |
+          crate=packages/native/phone-ssh
+          [ -f "$crate/Cargo.toml" ] || exit 0
+          rustup target add aarch64-linux-android armv7-linux-androideabi
+          cargo install cargo-ndk --version 4.1.2 --locked
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          cargo ndk -t arm64-v8a -t armeabi-v7a -P 24 -o "$PWD/packages/native/android/app/src/main/jniLibs" \
+            build --manifest-path "$crate/Cargo.toml" --release
       - name: The APK version from the tag
         env:
           TAG: ${{ inputs.tag }}

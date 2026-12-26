@@ -10,6 +10,11 @@ name: ssh-e2e
 # (NOTICES in the installed folder, the installer under the 20 MB gate of decision 0301, the hook only in the e2e
 # program) and the same test. The SSH hosts and the server are Linux, so on the Windows runner they run in a WSL 1
 # distribution, which shares 127.0.0.1 with Windows; the server is built by a Linux job of this run.
+#
+# Step 3.4 adds the Android app: the SSH library is built with the NDK (packages/native/phone-ssh), the app twice, as
+# the release APK and as the debug APK that holds the test hook, and the test runs in an emulator on the runner against
+# the same sshd pair. The job also writes the Android app's inputs of NOTICES (scripts/gen-notices.mjs):
+# android-deps.txt and android-poms/, and the lock file its Rust build resolved.
 on:
   workflow_dispatch:
     inputs:
@@ -21,7 +26,7 @@ on:
         description: Which app to test
         type: choice
         default: all
-        options: [all, linux, windows]
+        options: [all, linux, windows, android]
 
 permissions: {}
 
@@ -30,7 +35,7 @@ env:
 
 jobs:
   linux:
-    if: inputs.system != 'windows'
+    if: inputs.system == 'all' || inputs.system == 'linux'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -127,7 +132,8 @@ jobs:
           path: out
           if-no-files-found: warn
 
-  # The server the Windows test installs on its Linux host: a debug build of the same commit, as in the Linux job.
+  # The server the Windows and Android tests install on their Linux host: a debug build of the same commit, as in the
+  # Linux job.
   server:
     if: inputs.system != 'linux'
     runs-on: ubuntu-24.04
@@ -162,6 +168,7 @@ jobs:
           retention-days: 1
 
   windows:
+    if: inputs.system == 'all' || inputs.system == 'windows'
     needs: server
     # Pinned: the test rests on this image's WSL 1.
     runs-on: windows-2022
@@ -299,5 +306,147 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ssh-e2e-windows
+          path: out
+          if-no-files-found: warn
+
+  android:
+    if: inputs.system == 'all' || inputs.system == 'android'
+    needs: server
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.SOURCE_APP_ID }}
+          private-key: ${{ secrets.SOURCE_APP_KEY }}
+          owner: termenbox
+          repositories: termenbox-source
+          permission-contents: read
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: termenbox/termenbox-source
+          ref: ${{ inputs.sha }}
+          token: ${{ steps.app.outputs.token }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: pnpm install --frozen-lockfile
+      - name: The bridge's tests and types
+        working-directory: packages/native
+        run: |
+          pnpm run test:bridge
+          pnpm run typecheck:bridge
+      # No channel and no OAuth client id: the stable defaults, as in the other jobs.
+      - run: pnpm --filter termenbox-client run build
+      - run: pnpm --filter termenbox-native run sync:android
+      # The crate has a lock file of its own. It was first written from the other lock files of the source, so cargo may
+      # drop entries it does not need; what it must not do is take a version that is not in the committed file.
+      - name: The SSH library, for phones (arm) and the emulator (x86_64)
+        run: |
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          cargo install cargo-ndk --version 4.1.2 --locked
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          crate=packages/native/phone-ssh
+          cp "$crate/Cargo.lock" "$RUNNER_TEMP/committed.lock"
+          cargo test --manifest-path "$crate/Cargo.toml"
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -P 24 -o "$PWD/packages/native/android/app/src/main/jniLibs" \
+            build --manifest-path "$crate/Cargo.toml" --release
+          mkdir -p out
+          cp "$crate/Cargo.lock" out/phone-ssh.Cargo.lock
+          python3 - "$RUNNER_TEMP/committed.lock" "$crate/Cargo.lock" <<'PY'
+          import re, sys
+          def packages(path):
+              blocks = open(path).read().split('[[package]]')[1:]
+              return {tuple((re.search(f'^{k} = "(.*)"', b, re.M) or [None, ''])[1] for k in ('name', 'version', 'checksum')) for b in blocks}
+          new = packages(sys.argv[2]) - packages(sys.argv[1])
+          if new:
+              sys.exit('not in the committed lock file: ' + ', '.join(f'{n} {v}' for n, v, _ in sorted(new)))
+          PY
+      - name: The JVM tests, the release APK and the e2e APK
+        working-directory: packages/native/android
+        run: |
+          ./gradlew --no-daemon testDebugUnitTest
+          ./gradlew --no-daemon assembleRelease
+          cp app/build/outputs/apk/release/*.apk "$RUNNER_TEMP/release.apk"
+          ./gradlew --no-daemon assembleDebug -PtermenboxSshE2e
+          cp app/build/outputs/apk/debug/*.apk "$RUNNER_TEMP/e2e.apk"
+      - name: Read both APKs
+        run: |
+          {
+            for apk in release e2e; do
+              for abi in arm64-v8a armeabi-v7a; do
+                unzip -l "$RUNNER_TEMP/$apk.apk" | grep -q "lib/$abi/libtermenbox_phone_ssh.so" || { echo "FAIL the $apk APK holds no SSH library for $abi"; exit 1; }
+              done
+            done
+            echo "ok   both APKs hold the SSH library for both phone ABIs"
+            # The hook reads one file; its name is in the hook's class only.
+            has_hook() { unzip -p "$1" 'classes*.dex' | grep -a -q 'ssh-test.json'; }
+            has_hook "$RUNNER_TEMP/e2e.apk" || { echo "FAIL the e2e APK holds no test hook"; exit 1; }
+            if has_hook "$RUNNER_TEMP/release.apk"; then echo "FAIL the test hook is in the release APK"; exit 1; fi
+            echo "ok   the test hook is in the e2e APK only"
+            ls -l "$RUNNER_TEMP/release.apk" | awk '{print "release APK bytes: " $5}'
+          } 2>&1 | tee out/packages.txt
+          test "${PIPESTATUS[0]}" = 0
+      - name: The inputs of NOTICES
+        run: |
+          (cd packages/native/android && ./gradlew --no-daemon -q :app:dependencies --configuration releaseRuntimeClasspath) > out/android-deps.txt
+          grep -q -- '--- ' out/android-deps.txt
+          mkdir -p out/android-poms
+          (cd ~/.gradle/caches/modules-2/files-2.1 && find . -name '*.pom' -print0 | tar --null -cf - -T -) | tar -xf - -C out/android-poms
+          # The generator reads them here: a line it does not understand stops it.
+          node -e '
+            const fs = require("fs");
+            import("./scripts/gen-notices.mjs").then(({ gradleSet }) => {
+              const set = gradleSet(fs.readFileSync("out/android-deps.txt", "utf8"), "out/android-poms");
+              const unknown = set.filter((p) => p.license === "UNKNOWN").map((p) => p.name);
+              console.log(set.length + " Gradle modules, without a licence in their POM: " + (unknown.join(", ") || "none"));
+            });
+          '
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ssh-e2e-server
+          path: server
+      - name: The SSH hosts
+        run: |
+          sh scripts/ssh-fixture.sh
+          chmod +x server/termenbox-server
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      # A current image: the client needs a WebView with Ed25519 (Chromium 137 or later) to read a pairing link.
+      - name: Add a server over SSH through the app, in an emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          script: node packages/native/uat/ssh-add-android.mjs "$RUNNER_TEMP/e2e.apk" "$PWD/server/termenbox-server" "$PWD/out"
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### ssh-e2e on Android at \`$SHA\`"
+            echo '```'
+            cat out/packages.txt out/results.txt 2>/dev/null || echo "no results were written"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      # What is kept is public: the checks, the prompts the app drew (the fixture's hosts and key fingerprints), a
+      # screenshot after a failure, and the lists NOTICES is made of. The key, password and passphrase are not in it.
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ssh-e2e-android
           path: out
           if-no-files-found: warn
