@@ -166,7 +166,11 @@ jobs:
           ref: ${{ inputs.sha }}
           token: ${{ steps.app.outputs.token }}
           persist-credentials: false
+      # No debug info and no symbols: the program is only run, and it is copied into a VM.
       - run: cargo build --locked -p termenbox-server --bin termenbox-server
+        env:
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_PROFILE_DEV_STRIP: symbols
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ssh-e2e-server
@@ -487,6 +491,9 @@ jobs:
     env:
       IPHONEOS_DEPLOYMENT_TARGET: '16.4'
       TERMENBOX_SSH_VM: e2e
+      # These apps are only tested, never shipped: no link-time optimisation and parallel code generation.
+      CARGO_PROFILE_RELEASE_LTO: 'off'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
     steps:
       - name: Validate the input
         run: |
@@ -521,6 +528,9 @@ jobs:
           export PATH="$RUNNER_TEMP/lima/bin:$PATH"
           limactl --version
           ports='.portForwards=[{"guestPortRange":[2201,2203],"hostPortRange":[2201,2203]},{"guestIP":"0.0.0.0","guestIPMustBeZero":false,"proto":"any","ignore":true}]'
+          # The VM boots while the apps are built; the step before the simulator waits for it.
+          cat > "$RUNNER_TEMP/vm.sh" <<'VM'
+          set -e
           start() {
             limactl start --name="$TERMENBOX_SSH_VM" --tty=false --vm-type="$1" --cpus=2 --memory=3 --disk=20 \
               --mount-none --containerd=none --timeout=10m --set "$ports" template:ubuntu-24.04
@@ -535,6 +545,8 @@ jobs:
           fi
           limactl list
           limactl shell --workdir / "$TERMENBOX_SSH_VM" sh -c 'uname -a; nproc; free -m; df -h /'
+          VM
+          ports="$ports" nohup bash -c 'bash "$RUNNER_TEMP/vm.sh"; echo $? > "$RUNNER_TEMP/vm.rc"' > "$RUNNER_TEMP/vm.log" 2>&1 &
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 10
@@ -638,6 +650,12 @@ jobs:
         with:
           name: ssh-e2e-server
           path: server
+      - name: The VM is up
+        timeout-minutes: 30
+        run: |
+          until [ -f "$RUNNER_TEMP/vm.rc" ]; do sleep 5; done
+          cat "$RUNNER_TEMP/vm.log"
+          [ "$(cat "$RUNNER_TEMP/vm.rc")" = 0 ]
       - name: A simulator with Touch ID, and the SSH hosts
         run: |
           # Touch ID: the system asks nothing more before the first use, as it does for Face ID.
@@ -663,6 +681,9 @@ jobs:
           limactl list || true
           tail -n 40 "$HOME/.lima/$TERMENBOX_SSH_VM"/*.log || true
           limactl shell --workdir / "$TERMENBOX_SSH_VM" sudo sh -c 'tail -n 60 /tmp/ssh-hosts/sshd_*.log; ss -lntup' || true
+      - name: Stop the VM
+        if: always()
+        run: limactl stop -f "$TERMENBOX_SSH_VM" || true
       # Last, so that a list that is behind still leaves the e2e's result and the inputs to make it from.
       - name: NOTICES lists the iOS app's Swift packages
         if: success() || failure()
