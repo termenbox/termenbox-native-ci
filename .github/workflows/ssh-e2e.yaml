@@ -15,6 +15,11 @@ name: ssh-e2e
 # the release APK and as the debug APK that holds the test hook, and the test runs in an emulator on the runner against
 # the same sshd pair. The job also writes the Android app's inputs of NOTICES (scripts/gen-notices.mjs):
 # android-deps.txt and android-poms/, and the lock file its Rust build resolved.
+#
+# Step 3.5 adds the iOS app, all on one macOS runner (the server of the test is built there too): the SSH library as a
+# static library for the iPhone and the simulator, the release app for the device (read for NOTICES and for the test
+# hook) and the e2e app for a simulator, which holds the hook. The hosts are packages/native/uat/ssh-hosts-macos.sh. The
+# job writes the iOS app's inputs of NOTICES: Package.resolved and the licence files of its checkouts.
 on:
   workflow_dispatch:
     inputs:
@@ -26,7 +31,7 @@ on:
         description: Which app to test
         type: choice
         default: all
-        options: [all, linux, windows, android]
+        options: [all, linux, windows, android, ios]
 
 permissions: {}
 
@@ -135,7 +140,7 @@ jobs:
   # The server the Windows and Android tests install on their Linux host: a debug build of the same commit, as in the
   # Linux job.
   server:
-    if: inputs.system != 'linux'
+    if: inputs.system != 'linux' && inputs.system != 'ios'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -466,5 +471,157 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ssh-e2e-android
+          path: out
+          if-no-files-found: warn
+
+  ios:
+    if: inputs.system == 'all' || inputs.system == 'ios'
+    runs-on: macos-15
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    env:
+      IPHONEOS_DEPLOYMENT_TARGET: '16.4'
+    steps:
+      - name: Validate the input
+        run: |
+          case "$SHA" in *[!0-9a-f]*|"") echo "sha must be lowercase hex"; exit 1;; esac
+          [ "${#SHA}" = 40 ] || { echo "sha must be 40 characters"; exit 1; }
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.SOURCE_APP_ID }}
+          private-key: ${{ secrets.SOURCE_APP_KEY }}
+          owner: termenbox
+          repositories: termenbox-source
+          permission-contents: read
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: termenbox/termenbox-source
+          ref: ${{ inputs.sha }}
+          token: ${{ steps.app.outputs.token }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+      - run: pnpm install --frozen-lockfile
+      - name: The bridge's tests and types
+        working-directory: packages/native
+        run: |
+          pnpm run test:bridge
+          pnpm run typecheck:bridge
+      - name: The parts of the app's SSH that need no simulator (the frame check among them)
+        working-directory: packages/native/ios/SshTests
+        run: |
+          swiftc -o "$RUNNER_TEMP/ssh-tests" ../App/App/SshPortPolicy.swift ../App/App/SshPending.swift ../App/App/SshCalls.swift main.swift
+          "$RUNNER_TEMP/ssh-tests"
+      # No channel and no OAuth client id: the stable defaults, as in the other jobs.
+      - run: pnpm --filter termenbox-client run build
+      - run: pnpm --filter termenbox-native run sync:ios
+      - name: The SSH library, for the iPhone and the simulator
+        run: |
+          rustc --version
+          xcodebuild -version
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+          crate=packages/native/phone-ssh
+          cargo test --locked --manifest-path "$crate/Cargo.toml"
+          for t in aarch64-apple-ios aarch64-apple-ios-sim; do
+            # The note names the system libraries the app must link; the project names them in OTHER_LDFLAGS.
+            cargo rustc --locked --release --manifest-path "$crate/Cargo.toml" --target "$t" --lib --crate-type staticlib -- --print native-static-libs
+            ls -l "$crate/target/$t/release/libtermenbox_phone_ssh.a"
+          done
+      - name: The release app for the device, and the e2e app for the simulator
+        working-directory: packages/native/ios/App
+        run: |
+          xcodebuild -project App.xcodeproj -scheme App -configuration Release -sdk iphoneos \
+            -derivedDataPath "$RUNNER_TEMP/dd" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS="" \
+            build
+          # The same configuration with the prompts' test hook. Signed to run locally: the Keychain takes no unsigned app.
+          xcodebuild -project App.xcodeproj -scheme App -configuration Release -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dd-e2e" \
+            ARCHS=arm64 CODE_SIGN_IDENTITY="-" 'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) SSH_E2E' \
+            build
+      - name: Read both apps, and the inputs of NOTICES
+        run: |
+          mkdir -p out/swift-checkouts
+          release="$RUNNER_TEMP/dd/Build/Products/Release-iphoneos/App.app"
+          e2e="$RUNNER_TEMP/dd-e2e/Build/Products/Release-iphonesimulator/App.app"
+          resolved=packages/native/ios/App/App.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+          cp "$resolved" out/Package.resolved
+          for d in "$RUNNER_TEMP"/dd/SourcePackages/checkouts/*/; do
+            name=$(basename "$d")
+            mkdir -p "out/swift-checkouts/$name"
+            find "$d" -maxdepth 1 -type f \( -iname 'licen*' -o -iname 'copying*' -o -iname 'notice*' \) -exec cp {} "out/swift-checkouts/$name/" \;
+          done
+          {
+            [ -s "$release/NOTICES" ] || { echo "FAIL the release app holds no NOTICES"; exit 1; }
+            grep '^russh [0-9]' "$release/NOTICES" > /dev/null || { echo "FAIL NOTICES does not list the SSH library"; exit 1; }
+            echo "ok   the release app holds NOTICES, which lists the SSH library"
+            # The hook's own words, long enough that the compiler keeps them as text.
+            has_hook() { grep -r -a -q -e 'termenbox-ssh-test-hook' -e 'ssh-prompts.jsonl' "$1"; }
+            has_hook "$e2e" || { echo "FAIL the e2e app holds no test hook"; exit 1; }
+            if has_hook "$release"; then echo "FAIL the test hook is in the release app"; exit 1; fi
+            echo "ok   the test hook is in the e2e app only"
+            du -sk "$release" | awk '{print "release app KB: " $1}'
+          } 2>&1 | tee out/packages.txt
+          test "${PIPESTATUS[0]}" = 0
+          # The generator reads the Swift list here: an input it cannot read stops it.
+          node -e '
+            const fs = require("fs");
+            import("./scripts/gen-notices.mjs").then(({ swiftSet }) => {
+              const set = swiftSet(JSON.parse(fs.readFileSync("out/Package.resolved", "utf8")), "out/swift-checkouts");
+              console.log(set.map((p) => p.name + " " + p.version + " " + p.license).join("\n"));
+            });
+          '
+      - name: The server the test installs
+        # The stand-in for an installed server: a debug build of the same commit that ships nowhere.
+        run: cargo build --locked -p termenbox-server --bin termenbox-server
+      - name: A simulator with Touch ID, and the SSH hosts
+        run: |
+          # Touch ID: the system asks nothing more before the first use, as it does for Face ID.
+          runtime=$(xcrun simctl list runtimes -j | jq -r '[.runtimes[] | select(.isAvailable and (.name | startswith("iOS")))] | sort_by(.version | split(".") | map(tonumber)) | last | .identifier')
+          udid=$(xcrun simctl create ssh-e2e com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation "$runtime")
+          echo "simulator $udid, $runtime"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          echo "TERMENBOX_SIM_UDID=$udid" >> "$GITHUB_ENV"
+          sh packages/native/uat/ssh-hosts-macos.sh "$RUNNER_TEMP/ssh-hosts"
+      - name: Add a server over SSH through the app, in the simulator
+        timeout-minutes: 25
+        run: |
+          node packages/native/uat/ssh-add-ios.mjs "$RUNNER_TEMP/dd-e2e/Build/Products/Release-iphonesimulator/App.app" "$PWD/target/debug/termenbox-server" "$PWD/out" 2>&1 | tee out/run.log
+          test "${PIPESTATUS[0]}" = 0
+      - name: The sshd logs
+        if: failure()
+        run: tail -n 60 "$RUNNER_TEMP"/ssh-hosts/sshd_*.log || true
+      # Last, so that a list that is behind still leaves the e2e's result and the inputs to make it from.
+      - name: NOTICES lists the iOS app's Swift packages
+        if: success() || failure()
+        run: |
+          notices="$RUNNER_TEMP/dd/Build/Products/Release-iphoneos/App.app/NOTICES"
+          for name in $(jq -r '(.pins // .object.pins)[] | .identity // .package' out/Package.resolved); do
+            grep "^$name " "$notices" > /dev/null || { echo "FAIL NOTICES does not list $name: regenerate it with this run's Package.resolved and swift-checkouts"; exit 1; }
+          done
+          echo "ok   NOTICES lists every Swift package"
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### ssh-e2e on iOS at \`$SHA\`"
+            echo '```'
+            cat out/packages.txt out/results.txt 2>/dev/null || echo "no results were written"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      # What is kept is public: the checks, the prompts the app drew (the fixture's hosts and key fingerprints),
+      # screenshots, a crash report, and the lists NOTICES is made of. The key and passphrase are not in it.
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ssh-e2e-ios
           path: out
           if-no-files-found: warn
