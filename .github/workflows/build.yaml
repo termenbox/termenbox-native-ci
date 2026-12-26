@@ -386,6 +386,6 @@ jobs:
             echo
             echo '```'; cat out/SHA256SUMS; echo '```'
           } > notes.md
-          # Only a stable build is a full release; GitHub then picks "latest" by date and version.
+          # Only a stable build is a full release; beta and nightly stay pre-releases.
           kind=--prerelease; [ "$CHANNEL" != stable ] || kind=--prerelease=false
           gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file notes.md "$kind"
