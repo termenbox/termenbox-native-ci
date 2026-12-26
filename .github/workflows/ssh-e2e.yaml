@@ -442,6 +442,12 @@ jobs:
           # The default partition has no room for the app on this image (run 51962383737).
           disk-size: 8192M
           emulator-boot-timeout: 900
+          # avdmanager writes target=android-0 for this image, and the emulator then aborts on reading pixels back
+          # (hasReadColorBufferDma: surfaceflinger, system_server and screencap, runs 51976116208 and 51983655360).
+          pre-emulator-launch-script: |
+            grep '^target=' "$ANDROID_AVD_HOME/test.ini"
+            sed -i 's/^target=android-0$/target=android-37.0/' "$ANDROID_AVD_HOME/test.ini"
+            grep '^target=' "$ANDROID_AVD_HOME/test.ini"
           script: node packages/native/uat/ssh-add-android.mjs "$RUNNER_TEMP/e2e.apk" "$PWD/server/termenbox-server" "$PWD/out"
       - name: Summary
         if: always()
