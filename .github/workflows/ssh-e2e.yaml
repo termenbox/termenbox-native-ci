@@ -436,6 +436,10 @@ jobs:
           api-level: "37.0"
           target: google_apis
           arch: x86_64
+          # This image did not boot within 600 s on the default two cores (run 51954342954).
+          cores: 4
+          ram-size: 4096M
+          emulator-boot-timeout: 900
           script: node packages/native/uat/ssh-add-android.mjs "$RUNNER_TEMP/e2e.apk" "$PWD/server/termenbox-server" "$PWD/out"
       - name: Summary
         if: always()
