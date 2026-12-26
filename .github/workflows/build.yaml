@@ -334,6 +334,7 @@ jobs:
       contents: write
     env:
       TAG: ${{ inputs.tag }}
+      CHANNEL: ${{ inputs.channel }}
       GPG_KEY: ${{ secrets.LINUX_GPG_PRIVATE_KEY }}
       GPG_PASS: ${{ secrets.LINUX_GPG_PASSPHRASE }}
       KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
@@ -385,4 +386,6 @@ jobs:
             echo
             echo '```'; cat out/SHA256SUMS; echo '```'
           } > notes.md
-          gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file notes.md --prerelease
+          # Only a stable build is a full release; GitHub then picks "latest" by date and version.
+          kind=--prerelease; [ "$CHANNEL" != stable ] || kind=--prerelease=false
+          gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file notes.md "$kind"
