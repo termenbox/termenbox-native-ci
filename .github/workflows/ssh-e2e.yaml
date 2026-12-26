@@ -16,10 +16,12 @@ name: ssh-e2e
 # the same sshd pair. The job also writes the Android app's inputs of NOTICES (scripts/gen-notices.mjs):
 # android-deps.txt and android-poms/, and the lock file its Rust build resolved.
 #
-# Step 3.5 adds the iOS app, all on one macOS runner (the server of the test is built there too): the SSH library as a
-# static library for the iPhone and the simulator, the release app for the device (read for NOTICES and for the test
-# hook) and the e2e app for a simulator, which holds the hook. The hosts are packages/native/uat/ssh-hosts-macos.sh. The
-# job writes the iOS app's inputs of NOTICES: Package.resolved and the licence files of its checkouts.
+# Step 3.5 adds the iOS app, on an Intel macOS runner: the SSH library as a static library for the iPhone and the
+# simulator, the release app for the device (read for NOTICES and for the test hook) and the e2e app for a simulator,
+# which holds the hook. The server is Linux only, so the SSH hosts and the server run in a Lima VM on that runner (arm64
+# macOS runners have no nested virtualization), with the sshd ports forwarded to 127.0.0.1; the server is built by the
+# Linux job of this run and the hosts are packages/native/uat/ssh-hosts-macos.sh. The job writes the iOS app's inputs of
+# NOTICES: Package.resolved and the licence files of its checkouts.
 on:
   workflow_dispatch:
     inputs:
@@ -137,10 +139,10 @@ jobs:
           path: out
           if-no-files-found: warn
 
-  # The server the Windows and Android tests install on their Linux host: a debug build of the same commit, as in the
+  # The server the Windows, Android and iOS tests install on their Linux host: a debug build of the same commit, as in the
   # Linux job.
   server:
-    if: inputs.system != 'linux' && inputs.system != 'ios'
+    if: inputs.system != 'linux'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -476,12 +478,15 @@ jobs:
 
   ios:
     if: inputs.system == 'all' || inputs.system == 'ios'
-    runs-on: macos-15
-    timeout-minutes: 90
+    needs: server
+    # Intel: the Linux VM needs virtualization inside the runner, which arm64 macOS runners do not have.
+    runs-on: macos-15-intel
+    timeout-minutes: 120
     permissions:
       contents: read
     env:
       IPHONEOS_DEPLOYMENT_TARGET: '16.4'
+      TERMENBOX_SSH_VM: e2e
     steps:
       - name: Validate the input
         run: |
@@ -501,6 +506,35 @@ jobs:
           ref: ${{ inputs.sha }}
           token: ${{ steps.app.outputs.token }}
           persist-credentials: false
+      # Lima from its release, pinned by version and digest. Ubuntu 24.04, as the server is built on. Only the three
+      # sshd ports of ssh-fixture.sh come through to the Mac, so the app reaches the server over SSH alone.
+      - name: A Linux VM for the SSH hosts and the server
+        timeout-minutes: 30
+        run: |
+          sysctl -n machdep.cpu.brand_string kern.hv_support || true
+          df -h /
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/lima.tar.gz" https://github.com/lima-vm/lima/releases/download/v2.3.2/lima-2.3.2-Darwin-x86_64.tar.gz
+          echo "ee8fdd7001c04ae27056b212cef451a5453fa9533858a2d74773dc8a179f9f6f  $RUNNER_TEMP/lima.tar.gz" | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/lima"
+          tar -xzf "$RUNNER_TEMP/lima.tar.gz" -C "$RUNNER_TEMP/lima"
+          echo "$RUNNER_TEMP/lima/bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/lima/bin:$PATH"
+          limactl --version
+          ports='.portForwards=[{"guestPortRange":[2201,2203],"hostPortRange":[2201,2203]},{"guestIP":"0.0.0.0","guestIPMustBeZero":false,"proto":"any","ignore":true}]'
+          start() {
+            limactl start --name="$TERMENBOX_SSH_VM" --tty=false --vm-type="$1" --cpus=2 --memory=3 --disk=20 \
+              --mount-none --containerd=none --timeout=10m --set "$ports" template:ubuntu-24.04
+          }
+          # Apple's framework first; QEMU when it does not start on this runner.
+          if ! start vz; then
+            echo "::warning::the VM did not start with vz; trying QEMU"
+            tail -n 40 "$HOME/.lima/$TERMENBOX_SSH_VM"/*.log || true
+            limactl delete -f "$TERMENBOX_SSH_VM" || true
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install qemu
+            start qemu
+          fi
+          limactl list
+          limactl shell --workdir / "$TERMENBOX_SSH_VM" sh -c 'uname -a; nproc; free -m; df -h /'
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 10
@@ -525,14 +559,18 @@ jobs:
         run: |
           rustc --version
           xcodebuild -version
-          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+          rustup target add aarch64-apple-ios x86_64-apple-ios
           crate=packages/native/phone-ssh
           cargo test --locked --manifest-path "$crate/Cargo.toml"
-          for t in aarch64-apple-ios aarch64-apple-ios-sim; do
+          for t in aarch64-apple-ios x86_64-apple-ios; do
             # The note names the system libraries the app must link; the project names them in OTHER_LDFLAGS.
             cargo rustc --locked --release --manifest-path "$crate/Cargo.toml" --target "$t" --lib --crate-type staticlib -- --print native-static-libs
             ls -l "$crate/target/$t/release/libtermenbox_phone_ssh.a"
           done
+          # The Xcode project links the simulator's library from the arm64 simulator's folder; on this Intel runner the
+          # simulator is x86_64, so its library goes to that path.
+          mkdir -p "$crate/target/aarch64-apple-ios-sim/release"
+          cp "$crate/target/x86_64-apple-ios/release/libtermenbox_phone_ssh.a" "$crate/target/aarch64-apple-ios-sim/release/"
       - name: The release app for the device, and the e2e app for the simulator
         working-directory: packages/native/ios/App
         run: |
@@ -543,7 +581,7 @@ jobs:
           # The same configuration with the prompts' test hook. Signed to run locally: the Keychain takes no unsigned app.
           xcodebuild -project App.xcodeproj -scheme App -configuration Release -sdk iphonesimulator \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/dd-e2e" \
-            ARCHS=arm64 CODE_SIGN_IDENTITY="-" 'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) SSH_E2E' \
+            ARCHS=x86_64 CODE_SIGN_IDENTITY="-" 'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) SSH_E2E' \
             build
       - name: Read both apps, and the inputs of NOTICES
         run: |
@@ -577,13 +615,18 @@ jobs:
               console.log(set.map((p) => p.name + " " + p.version + " " + p.license).join("\n"));
             });
           '
-      - name: The server the test installs
-        # The stand-in for an installed server: a debug build of the same commit that ships nowhere.
-        run: cargo build --locked -p termenbox-server --bin termenbox-server
+      # A Linux program: it is copied into the VM by the test.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: ssh-e2e-server
+          path: server
       - name: A simulator with Touch ID, and the SSH hosts
         run: |
           # Touch ID: the system asks nothing more before the first use, as it does for Face ID.
-          runtime=$(xcrun simctl list runtimes -j | jq -r '[.runtimes[] | select(.isAvailable and (.name | startswith("iOS")))] | sort_by(.version | split(".") | map(tonumber)) | last | .identifier')
+          # A runtime of the same major version as this Xcode's simulator SDK: the image also holds newer ones.
+          sdk=$(xcrun --sdk iphonesimulator --show-sdk-version)
+          xcrun simctl list runtimes
+          runtime=$(xcrun simctl list runtimes -j | jq -r --arg major "${sdk%%.*}" '[.runtimes[] | select(.isAvailable and (.name | startswith("iOS")) and (.version | split(".")[0]) == $major)] | sort_by(.version | split(".") | map(tonumber)) | last | .identifier')
           udid=$(xcrun simctl create ssh-e2e com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation "$runtime")
           echo "simulator $udid, $runtime"
           xcrun simctl boot "$udid"
@@ -593,11 +636,15 @@ jobs:
       - name: Add a server over SSH through the app, in the simulator
         timeout-minutes: 25
         run: |
-          node packages/native/uat/ssh-add-ios.mjs "$RUNNER_TEMP/dd-e2e/Build/Products/Release-iphonesimulator/App.app" "$PWD/target/debug/termenbox-server" "$PWD/out" 2>&1 | tee out/run.log
+          node packages/native/uat/ssh-add-ios.mjs "$RUNNER_TEMP/dd-e2e/Build/Products/Release-iphonesimulator/App.app" "$PWD/server/termenbox-server" "$PWD/out" 2>&1 | tee out/run.log
           test "${PIPESTATUS[0]}" = 0
-      - name: The sshd logs
+      - name: The VM's and the sshd logs
         if: failure()
-        run: tail -n 60 "$RUNNER_TEMP"/ssh-hosts/sshd_*.log || true
+        run: |
+          df -h /
+          limactl list || true
+          tail -n 40 "$HOME/.lima/$TERMENBOX_SSH_VM"/*.log || true
+          limactl shell --workdir / "$TERMENBOX_SSH_VM" sudo sh -c 'tail -n 60 /tmp/ssh-fixture.*/sshd_*.log; ss -lntup' || true
       # Last, so that a list that is behind still leaves the e2e's result and the inputs to make it from.
       - name: NOTICES lists the iOS app's Swift packages
         if: success() || failure()
