@@ -390,6 +390,8 @@ jobs:
               done
             done
             echo "ok   both APKs hold the SSH library for both phone ABIs"
+            unzip -p "$RUNNER_TEMP/release.apk" assets/NOTICES | grep '^russh [0-9]' > /dev/null || { echo "FAIL the release APK holds no NOTICES that lists the SSH library"; exit 1; }
+            echo "ok   the release APK holds NOTICES, which lists the SSH library"
             # The hook reads one file; its name is in the hook's class only.
             has_hook() { unzip -p "$1" 'classes*.dex' | grep -a -q 'ssh-test.json'; }
             has_hook "$RUNNER_TEMP/e2e.apk" || { echo "FAIL the e2e APK holds no test hook"; exit 1; }
