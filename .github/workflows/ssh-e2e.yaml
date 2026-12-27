@@ -546,7 +546,7 @@ jobs:
           limactl list
           limactl shell --workdir / "$TERMENBOX_SSH_VM" sh -c 'uname -a; nproc; free -m; df -h /'
           VM
-          ports="$ports" nohup bash -c 'bash "$RUNNER_TEMP/vm.sh"; echo $? > "$RUNNER_TEMP/vm.rc"' > "$RUNNER_TEMP/vm.log" 2>&1 &
+          ports="$ports" nohup bash -c 'bash "$RUNNER_TEMP/vm.sh"; echo $? > "$RUNNER_TEMP/vm.rc.new"; mv "$RUNNER_TEMP/vm.rc.new" "$RUNNER_TEMP/vm.rc"' > "$RUNNER_TEMP/vm.log" 2>&1 &
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 10
@@ -575,8 +575,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             packages/native/phone-ssh/target
-          key: ssh-ios-rust-v1-${{ hashFiles('packages/native/phone-ssh/Cargo.lock') }}
-          restore-keys: ssh-ios-rust-v1-
+          key: ssh-ios-rust-v2-${{ hashFiles('packages/native/phone-ssh/Cargo.lock') }}
+          restore-keys: ssh-ios-rust-v2-
       - name: The SSH library, for the iPhone and the simulator
         run: |
           rustc --version
@@ -593,14 +593,6 @@ jobs:
           # simulator is x86_64, so its library goes to that path.
           mkdir -p "$crate/target/aarch64-apple-ios-sim/release"
           cp "$crate/target/x86_64-apple-ios/release/libtermenbox_phone_ssh.a" "$crate/target/aarch64-apple-ios-sim/release/"
-      - if: steps.rust.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            packages/native/phone-ssh/target
-          key: ssh-ios-rust-v1-${{ hashFiles('packages/native/phone-ssh/Cargo.lock') }}
       - name: The release app for the device, and the e2e app for the simulator
         working-directory: packages/native/ios/App
         run: |
@@ -645,6 +637,22 @@ jobs:
               console.log(set.map((p) => p.name + " " + p.version + " " + p.license).join("\n"));
             });
           '
+      # This repository is public and the source is not: only third-party crates go into the cache. The apps are built
+      # by now, so our own crates' outputs are dropped first, and nothing is saved if any is left.
+      - if: steps.rust.outputs.cache-hit != 'true'
+        run: |
+          target=packages/native/phone-ssh/target
+          find "$target" -depth \( -name '*termenbox*' -o -name incremental \) -exec rm -rf {} +
+          left=$(find "$target" -name '*termenbox*')
+          [ -z "$left" ] || { echo "FAIL our own outputs are still there"; exit 1; }
+      - if: steps.rust.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            packages/native/phone-ssh/target
+          key: ssh-ios-rust-v2-${{ hashFiles('packages/native/phone-ssh/Cargo.lock') }}
       # A Linux program: it is copied into the VM by the test.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
