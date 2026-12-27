@@ -40,6 +40,13 @@ jobs:
           ref: ${{ inputs.sha }}
           token: ${{ steps.app.outputs.token }}
           persist-credentials: false
+      # A commit from before iOS Open with has no tests to run.
+      - name: Test the Open with code
+        working-directory: packages/native/ios
+        run: |
+          [ -f tests/main.swift ] || exit 0
+          swiftc App/App/Open{Classify,Name,Store}.swift tests/main.swift -o "$RUNNER_TEMP/open-tests"
+          "$RUNNER_TEMP/open-tests"
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 10
