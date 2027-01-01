@@ -3,6 +3,7 @@ name: browser-host-probe
 # Manual only. R155 (desktop device browser): starts a Chromium-family browser on the debugging pipe on each desktop
 # system and prints what it costs. Reused by steps 0.1 (mode spike), 0.3, 0.4, 3.3 and 4.2 (mode real). Publishes
 # nothing, signs nothing, holds no secret beyond the read-only source token.
+# Mode webrtc (step 3.4): can a page in an agent tab send STUN to loopback? Electron on Linux, Tauri on Windows.
 on:
   workflow_dispatch:
     inputs:
@@ -11,11 +12,11 @@ on:
         required: true
         type: string
       mode:
-        description: spike (the 0.1 measurement) or real (the crate's ignored real_* tests)
+        description: spike (the 0.1 measurement), real (the crate's ignored real_* tests) or webrtc (agent tab STUN probe)
         required: false
         default: spike
         type: choice
-        options: [spike, real]
+        options: [spike, real, webrtc]
       filter:
         description: Test name filter for mode real (letters, digits, underscore, colon)
         required: false
@@ -44,6 +45,7 @@ env:
 
 jobs:
   plan:
+    if: inputs.mode != 'webrtc'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
@@ -164,3 +166,120 @@ jobs:
           path: results.txt
           retention-days: 14
           if-no-files-found: warn
+  webrtc-electron-linux:
+    if: inputs.mode == 'webrtc' && (inputs.system == 'all' || inputs.system == 'linux')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Validate the input
+        run: |
+          case "$SHA" in *[!0-9a-f]*|"") echo "sha must be lowercase hex"; exit 1;; esac
+          [ "${#SHA}" = 40 ] || { echo "sha must be 40 characters"; exit 1; }
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.SOURCE_APP_ID }}
+          private-key: ${{ secrets.SOURCE_APP_KEY }}
+          owner: termenbox
+          repositories: termenbox-source
+          permission-contents: read
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: termenbox/termenbox-source
+          ref: ${{ inputs.sha }}
+          token: ${{ steps.app.outputs.token }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+      - run: pnpm install --frozen-lockfile
+      - name: The probe's edits still match the source
+        run: node packages/native/uat/webrtc-probe/patch.mjs check
+      - name: Allow the engine's sandbox
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo apt-get install -y xvfb >/dev/null
+      - name: Install the Electron shell
+        working-directory: packages/native/electron
+        run: npm ci --no-audit --no-fund
+      - name: Block on
+        working-directory: packages/native/electron
+        run: |
+          cargo build --locked --manifest-path ../browser-host/Cargo.toml
+          npm run build
+          xvfb-run -a npx electron ../uat/webrtc-probe/electron.mjs ../browser-host/target/debug/termenbox-browser-host "$RUNNER_TEMP/on.json"
+      - name: Block off (control)
+        working-directory: packages/native/electron
+        run: |
+          node ../uat/webrtc-probe/patch.mjs electron-off
+          cargo build --locked --manifest-path ../browser-host/Cargo.toml
+          npm run build
+          xvfb-run -a npx electron ../uat/webrtc-probe/electron.mjs ../browser-host/target/debug/termenbox-browser-host "$RUNNER_TEMP/off.json"
+      - name: Verdict
+        run: node packages/native/uat/webrtc-probe/verdict.mjs "$RUNNER_TEMP/on.json" "$RUNNER_TEMP/off.json"
+  webrtc-tauri-windows:
+    if: inputs.mode == 'webrtc' && (inputs.system == 'all' || inputs.system == 'windows')
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Validate the input
+        run: |
+          case "$SHA" in *[!0-9a-f]*|"") echo "sha must be lowercase hex"; exit 1;; esac
+          [ "${#SHA}" = 40 ] || { echo "sha must be 40 characters"; exit 1; }
+      - id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.SOURCE_APP_ID }}
+          private-key: ${{ secrets.SOURCE_APP_KEY }}
+          owner: termenbox
+          repositories: termenbox-source
+          permission-contents: read
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: termenbox/termenbox-source
+          ref: ${{ inputs.sha }}
+          token: ${{ steps.app.outputs.token }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+        with:
+          version: 10
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '24'
+      - run: pnpm install --frozen-lockfile
+      - name: The probe's edits still match the source
+        run: node packages/native/uat/webrtc-probe/patch.mjs check
+      - run: pnpm --filter termenbox-client run build
+      - name: Icons, and no source maps
+        run: |
+          pnpm --filter termenbox-native run build:assets
+          mkdir -p packages/native/tauri/src-tauri/icons
+          cp packages/native/electron/assets/appIcon.ico packages/native/tauri/src-tauri/icons/icon.ico
+          node packages/native/scripts/strip-maps.mjs packages/client/dist
+      - name: Block on
+        working-directory: packages/native/tauri/src-tauri
+        run: |
+          node ../../uat/webrtc-probe/patch.mjs tauri-harness
+          npx --yes @tauri-apps/cli@2.8.4 build --debug --no-bundle --features ssh-test-hook
+          node ../../uat/webrtc-probe/tauri.mjs target/debug/termenbox-tauri.exe "$RUNNER_TEMP/on.json"
+      - name: Block off (control)
+        working-directory: packages/native/tauri/src-tauri
+        run: |
+          node ../../uat/webrtc-probe/patch.mjs tauri-off
+          npx --yes @tauri-apps/cli@2.8.4 build --debug --no-bundle --features ssh-test-hook
+          node ../../uat/webrtc-probe/tauri.mjs target/debug/termenbox-tauri.exe "$RUNNER_TEMP/off.json"
+      - name: Verdict
+        run: node packages/native/uat/webrtc-probe/verdict.mjs "$RUNNER_TEMP/on.json" "$RUNNER_TEMP/off.json"
