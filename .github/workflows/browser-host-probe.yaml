@@ -253,7 +253,7 @@ jobs:
           -----END PUBLIC KEY-----
           KEY
           cp "$RUNNER_TEMP"/*.json "$RUNNER_TEMP/out/" 2>/dev/null || true
-          openssl rand -hex 32 >"$RUNNER_TEMP/pass"
+          openssl rand -hex 32 | tr -d '\r\n' >"$RUNNER_TEMP/pass"
           tar -C "$RUNNER_TEMP/out" -cz . | openssl enc -aes-256-cbc -pbkdf2 -pass "file:$RUNNER_TEMP/pass" -out sealed.bin
           openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/pub.pem" -in "$RUNNER_TEMP/pass" -out sealed.key
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -350,7 +350,7 @@ jobs:
           -----END PUBLIC KEY-----
           KEY
           cp "$RUNNER_TEMP"/*.json "$RUNNER_TEMP/out/" 2>/dev/null || true
-          openssl rand -hex 32 >"$RUNNER_TEMP/pass"
+          openssl rand -hex 32 | tr -d '\r\n' >"$RUNNER_TEMP/pass"
           tar -C "$RUNNER_TEMP/out" -cz . | openssl enc -aes-256-cbc -pbkdf2 -pass "file:$RUNNER_TEMP/pass" -out sealed.bin
           openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/pub.pem" -in "$RUNNER_TEMP/pass" -out sealed.key
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
