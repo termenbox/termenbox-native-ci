@@ -29,13 +29,15 @@ These addresses stay the same; append a file name (`Termenbox-linux-x64.AppImage
 | Beta | `releases/download/channel-beta/` |
 | Nightly | `releases/download/channel-nightly/` |
 
-A daily nightly is a `desktop_only` build: Windows and Linux only, with no Release of its own.
+A daily nightly is a `desktop_only` build: Windows and Linux only, with no Release of its own. Nightlies are **not
+signed** (no `.asc`; check `SHA256SUMS`) and are published without approval, by a job that holds no signing key.
 
 ## How a build runs
 
 The `build` workflow is started with a source commit, by a release or by hand. Nothing builds from a pull request or a fork. The
 workflow reads the source with a GitHub App limited to reading that one repo, builds on GitHub-hosted runners with no
 signing material, and then a final job in the `stable` Environment, which alone holds the signing keys, signs and publishes.
+The channel addresses are filled by a job without those keys.
 
 ## Native push (Android)
 
