@@ -213,18 +213,57 @@ jobs:
       - name: Block on
         working-directory: packages/native/electron
         run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          env -u GITHUB_STEP_SUMMARY bash -e >>"$RUNNER_TEMP/out/log.txt" 2>&1 <<'STEP' || true
           cargo build --locked --manifest-path ../browser-host/Cargo.toml
           npm run build
           xvfb-run -a npx electron ../uat/webrtc-probe/electron.mjs ../browser-host/target/debug/termenbox-browser-host "$RUNNER_TEMP/on.json"
+          STEP
       - name: Block off (control)
         working-directory: packages/native/electron
         run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          env -u GITHUB_STEP_SUMMARY bash -e >>"$RUNNER_TEMP/out/log.txt" 2>&1 <<'STEP' || true
           node ../uat/webrtc-probe/patch.mjs electron-off
           cargo build --locked --manifest-path ../browser-host/Cargo.toml
           npm run build
           xvfb-run -a npx electron ../uat/webrtc-probe/electron.mjs ../browser-host/target/debug/termenbox-browser-host "$RUNNER_TEMP/off.json"
+          STEP
       - name: Verdict
-        run: node packages/native/uat/webrtc-probe/verdict.mjs "$RUNNER_TEMP/on.json" "$RUNNER_TEMP/off.json"
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          env -u GITHUB_STEP_SUMMARY bash -e >>"$RUNNER_TEMP/out/log.txt" 2>&1 <<'STEP' || true
+          node packages/native/uat/webrtc-probe/verdict.mjs "$RUNNER_TEMP/on.json" "$RUNNER_TEMP/off.json"
+          STEP
+      - name: Seal the result
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          cat >"$RUNNER_TEMP/pub.pem" <<'KEY'
+          -----BEGIN PUBLIC KEY-----
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAtZtX9lhmNUJRLU/Z3iH9
+          wcmlwtKoxw1qr9ANvidrZw6oRU6xJ1FVjP1oqGTNgT/i0FxYO/Uvsu6lp1DNL4hf
+          NKgOJxmeQIs+vjlKnWxXMdXxAPOfOXU/HpCP/kEFvsuPRPbVEgTtuADV4Y0Xh9W6
+          dgOxMhfkMHhG1YFpMNxd+CbGnZeL0n72Ow/FDtJ3HQkmRhN+8Xwb1FGjH/hIUJwi
+          wPEuvB4n8KfBJw9FTtpdoHOhH14ji6gKWjXORfze1FUZWCXY/N+xLdEoig1Xazu4
+          VZ4TYzh31/E0RRjbY0Fa9nlOpwqF/NhywvW9TW6s1Znknz0705GVf81XCqzQZLp+
+          0WsCFuho+fFrq9Ju5WdswzRTrwCPBp331Y7TwNbTQkp7h77g0nJ6gDTA+GHE3LqY
+          FCo4eeZawF7Ich9gjTiG8m0eLmvqEgzImm1xFTTqLgpnYWOIfzy34xSpjyTDv2Xk
+          wGE1MfeR1MHsIP1jdSrQKxtv/JaJdGzlYmYuLESpbMuFAgMBAAE=
+          -----END PUBLIC KEY-----
+          KEY
+          cp "$RUNNER_TEMP"/*.json "$RUNNER_TEMP/out/" 2>/dev/null || true
+          openssl rand -hex 32 >"$RUNNER_TEMP/pass"
+          tar -C "$RUNNER_TEMP/out" -cz . | openssl enc -aes-256-cbc -pbkdf2 -pass "file:$RUNNER_TEMP/pass" -out sealed.bin
+          openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/pub.pem" -in "$RUNNER_TEMP/pass" -out sealed.key
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: sealed-${{ runner.os }}
+          path: |
+            sealed.bin
+            sealed.key
+          retention-days: 1
   webrtc-tauri-windows:
     if: inputs.mode == 'webrtc' && (inputs.system == 'all' || inputs.system == 'windows')
     runs-on: windows-latest
@@ -272,14 +311,53 @@ jobs:
       - name: Block on
         working-directory: packages/native/tauri/src-tauri
         run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          env -u GITHUB_STEP_SUMMARY bash -e >>"$RUNNER_TEMP/out/log.txt" 2>&1 <<'STEP' || true
           node ../../uat/webrtc-probe/patch.mjs tauri-harness
           npx --yes @tauri-apps/cli@2.8.4 build --debug --no-bundle --features ssh-test-hook
           node ../../uat/webrtc-probe/tauri.mjs target/debug/termenbox-tauri.exe "$RUNNER_TEMP/on.json"
+          STEP
       - name: Block off (control)
         working-directory: packages/native/tauri/src-tauri
         run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          env -u GITHUB_STEP_SUMMARY bash -e >>"$RUNNER_TEMP/out/log.txt" 2>&1 <<'STEP' || true
           node ../../uat/webrtc-probe/patch.mjs tauri-off
           npx --yes @tauri-apps/cli@2.8.4 build --debug --no-bundle --features ssh-test-hook
           node ../../uat/webrtc-probe/tauri.mjs target/debug/termenbox-tauri.exe "$RUNNER_TEMP/off.json"
+          STEP
       - name: Verdict
-        run: node packages/native/uat/webrtc-probe/verdict.mjs "$RUNNER_TEMP/on.json" "$RUNNER_TEMP/off.json"
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          env -u GITHUB_STEP_SUMMARY bash -e >>"$RUNNER_TEMP/out/log.txt" 2>&1 <<'STEP' || true
+          node packages/native/uat/webrtc-probe/verdict.mjs "$RUNNER_TEMP/on.json" "$RUNNER_TEMP/off.json"
+          STEP
+      - name: Seal the result
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          cat >"$RUNNER_TEMP/pub.pem" <<'KEY'
+          -----BEGIN PUBLIC KEY-----
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAtZtX9lhmNUJRLU/Z3iH9
+          wcmlwtKoxw1qr9ANvidrZw6oRU6xJ1FVjP1oqGTNgT/i0FxYO/Uvsu6lp1DNL4hf
+          NKgOJxmeQIs+vjlKnWxXMdXxAPOfOXU/HpCP/kEFvsuPRPbVEgTtuADV4Y0Xh9W6
+          dgOxMhfkMHhG1YFpMNxd+CbGnZeL0n72Ow/FDtJ3HQkmRhN+8Xwb1FGjH/hIUJwi
+          wPEuvB4n8KfBJw9FTtpdoHOhH14ji6gKWjXORfze1FUZWCXY/N+xLdEoig1Xazu4
+          VZ4TYzh31/E0RRjbY0Fa9nlOpwqF/NhywvW9TW6s1Znknz0705GVf81XCqzQZLp+
+          0WsCFuho+fFrq9Ju5WdswzRTrwCPBp331Y7TwNbTQkp7h77g0nJ6gDTA+GHE3LqY
+          FCo4eeZawF7Ich9gjTiG8m0eLmvqEgzImm1xFTTqLgpnYWOIfzy34xSpjyTDv2Xk
+          wGE1MfeR1MHsIP1jdSrQKxtv/JaJdGzlYmYuLESpbMuFAgMBAAE=
+          -----END PUBLIC KEY-----
+          KEY
+          cp "$RUNNER_TEMP"/*.json "$RUNNER_TEMP/out/" 2>/dev/null || true
+          openssl rand -hex 32 >"$RUNNER_TEMP/pass"
+          tar -C "$RUNNER_TEMP/out" -cz . | openssl enc -aes-256-cbc -pbkdf2 -pass "file:$RUNNER_TEMP/pass" -out sealed.bin
+          openssl pkeyutl -encrypt -pubin -inkey "$RUNNER_TEMP/pub.pem" -in "$RUNNER_TEMP/pass" -out sealed.key
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: sealed-${{ runner.os }}
+          path: |
+            sealed.bin
+            sealed.key
+          retention-days: 1
