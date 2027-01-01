@@ -47,18 +47,27 @@ public class W {
 [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref P p);
 [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
 [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, ref R r);
+[DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
 [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, IntPtr e); }
 "@
 `;
-let app;
+let app, hwnd = 0;
 function ps(body) {
   const script = `${helpers}
-$h = (Get-Process -Id ${app.pid}).MainWindowHandle
+$h = ${hwnd ? `[IntPtr]${hwnd}` : `(Get-Process -Id ${app.pid}).MainWindowHandle`}
 ${body}`;
   const r = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', '-'], { input: script, encoding: 'utf8' });
   if (r.status !== 0 || r.stderr) log(`${name}: ps error ${String(r.stderr).slice(0, 300)}`);
   return (r.stdout ?? '').trim();
 }
+const screenClick = (x, y) => ps(`[W]::SetCursorPos(${Math.round(x)}, ${Math.round(y)}) | Out-Null; Start-Sleep -Milliseconds 150; [W]::mouse_event(2,0,0,0,[IntPtr]::Zero); [W]::mouse_event(4,0,0,0,[IntPtr]::Zero)`);
+const rect = () => { const [l, t, r, b] = ps('$r = New-Object W+R; [W]::GetWindowRect($h, [ref]$r) | Out-Null; "$($r.L) $($r.T) $($r.Right) $($r.B)"').split(' ').map(Number); return { l, t, r, b }; };
+const state = () => ps('"iconic=$([W]::IsIconic($h)) visible=$([W]::IsWindowVisible($h)) foreground=$([W]::GetForegroundWindow() -eq $h)"');
+// The taskbar button of the app, where this runner's taskbar puts it.
+const taskbar = () => screenClick(722, 744);
 const focus = () => ps('[W]::SetForegroundWindow($h) | Out-Null');
 const click = (x, y) => ps(`$p = New-Object W+P; $p.X = ${Math.round(x)}; $p.Y = ${Math.round(y)}; [W]::ClientToScreen($h, [ref]$p) | Out-Null
 [W]::SetCursorPos($p.X, $p.Y) | Out-Null; Start-Sleep -Milliseconds 150; [W]::mouse_event(2,0,0,0,[IntPtr]::Zero); [W]::mouse_event(4,0,0,0,[IntPtr]::Zero)`);
@@ -117,11 +126,15 @@ async function start(launch) {
   for (const s of [app.stdout, app.stderr]) s.on('data', (d) => appendFileSync(stderrFile, d));
   app.on('exit', (code) => log(`${name}: ${launch} exit code=${code}`));
   await sleep(20000);
+  hwnd = 0;
+  hwnd = Number(ps('"$([long]$h)"'));
   focus(); await sleep(1500);
   log(`${name}: ${launch} window ${JSON.stringify(size())} alive=${app.exitCode === null}`);
 }
 async function quit(launch) {
-  ps(`(Get-Process -Id ${app.pid}).CloseMainWindow() | Out-Null`);
+  const w = rect();
+  log(`${name}: ${launch} before close: ${state()} rect ${JSON.stringify(w)}`);
+  screenClick(w.r - 30, w.t + 16);
   await sleep(6000);
   log(`${name}: ${launch} after window close: exited=${app.exitCode !== null}`);
   spawnSync('taskkill', ['/F', '/T', '/PID', String(app.pid)]);
@@ -144,7 +157,7 @@ try {
     await quit('first');
   } else {
     // The second tab takes the spare view.
-    await press('new', 420, 20); await sleep(3000);
+    await press('new', 308, 20); await sleep(3000);
     keys(`${local}/second{ENTER}`); await sleep(5000); shot('04-second-tab');
     check('second_tab_loads', hit('/second'));
     log(`${name}: stored after second: ${stored()}`);
@@ -166,8 +179,16 @@ try {
     const max = width('/popup-from-page');
     ps('[W]::ShowWindow($h, 9) | Out-Null; [W]::MoveWindow($h, 0, 0, 800, 600, $true) | Out-Null'); await sleep(3000); shot('09-small');
     const small = width('/popup-from-page');
-    ps('[W]::ShowWindow($h, 6) | Out-Null'); await sleep(2000);
-    ps('[W]::ShowWindow($h, 9) | Out-Null'); await sleep(2000); focus(); await sleep(2000); shot('10-restored');
+    // Minimise with the title bar's button, bring back from the taskbar.
+    const w = rect();
+    screenClick(w.r - 122, w.t + 16); await sleep(2000);
+    log(`${name}: after minimise button: ${state()}`);
+    taskbar(); await sleep(3000); shot('10-restored');
+    log(`${name}: after taskbar click: ${state()}`);
+    check('minimise_restore', state() === 'iconic=False visible=True foreground=True', state());
+    const b = hits.length;
+    click(190, 84 + 80); await sleep(4000); shot('10b-click-after-restore');
+    check('page_takes_clicks_after_restore', hits.slice(b).includes('/popup-from-page'));
     check('resize_follows', max > small && small > 0, `maximised ${max} small ${small}`);
     ps('[W]::MoveWindow($h, 0, 0, 1024, 728, $true) | Out-Null'); await sleep(2000);
 
@@ -200,7 +221,7 @@ try {
   await start('second');
   shot('20-restart'); log(`${name}: stored at restart: ${stored()}`);
   const n = hits.length;
-  await press('new', 600, 20); await sleep(3000);
+  await press('new', Math.min(156 + 153 * (JSON.parse(stored().startsWith('{') ? stored() : '{"tabs":[]}').tabs.length), 941), 20); await sleep(3000);
   keys(`${local}/after-restart{ENTER}`); await sleep(5000); shot('21-after-restart');
   check('tab_after_restart', hits.slice(n).includes('/after-restart'));
   await quit('second');
