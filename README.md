@@ -15,13 +15,27 @@ SHA-256 of every file.
 | Android | `.apk` | signed with the Termenbox upload key; verify with `apksigner verify --print-certs` |
 | Windows | `.exe` installer | **not yet signed**: Windows shows an "unknown publisher" warning. Check the SHA-256 against the Release text. |
 
-There is no self-updater: download a newer Release to update.
+There is no self-updater: download a newer build to update. The desktop apps' version is the Release's
+(`wrapper-<version>`), and a `-beta` or `-nightly` suffix names the channel.
+
+## Desktop downloads by channel
+
+These addresses stay the same; append a file name (`Termenbox-linux-x64.AppImage`, its `.asc`, `termenbox-native.asc`,
+`Termenbox-windows-x64-setup.exe` or `SHA256SUMS`). A channel's files are only replaced by a version that is not older.
+
+| Channel | Address |
+|---|---|
+| Stable | `releases/latest/download/` |
+| Beta | `releases/download/channel-beta/` |
+| Nightly | `releases/download/channel-nightly/` |
+
+A daily nightly is a `desktop_only` build: Windows and Linux only, with no Release of its own.
 
 ## How a build runs
 
-A person starts the `build` workflow by hand with a source commit. Nothing builds from a pull request or a fork. The
+The `build` workflow is started with a source commit, by a release or by hand. Nothing builds from a pull request or a fork. The
 workflow reads the source with a GitHub App limited to reading that one repo, builds on GitHub-hosted runners with no
-signing material, and then a final job in the protected `stable` Environment signs and publishes after an owner approves.
+signing material, and then a final job in the `stable` Environment, which alone holds the signing keys, signs and publishes.
 
 ## Native push (Android)
 
