@@ -404,6 +404,7 @@ jobs:
       KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
       KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
       GH_TOKEN: ${{ github.token }}
+      RUN_ATTEMPT: ${{ github.run_attempt }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -467,8 +468,10 @@ jobs:
             flag=false; [ "$newest" != "${TAG#wrapper-}" ] || flag=true
             kind=(--prerelease=false "--latest=$flag")
           fi
-          # A rerun finds the release it (or part of it) made: the same source commit replaces its files, another is refused.
+          # Only a rerun of this run may replace the files of a release (the one it, or part of it, made), and only from the
+          # same source commit. A new run of an existing tag is refused.
           if body=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body -q .body 2>view.err); then
+            [ "$RUN_ATTEMPT" -gt 1 ] || { echo "release $TAG exists; only a rerun of the run that made it may replace its files" >&2; exit 1; }
             case "$body" in *"$SHA"*) ;; *) echo "release $TAG exists and was not built from $SHA" >&2; exit 1 ;; esac
             gh release upload "$TAG" out/* --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file notes.md --draft=false "${kind[@]}"
@@ -492,6 +495,7 @@ jobs:
       CHANNEL: ${{ inputs.channel }}
       DESKTOP_ONLY: ${{ inputs.desktop_only }}
       GH_TOKEN: ${{ github.token }}
+      RUN_ATTEMPT: ${{ github.run_attempt }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         if: inputs.desktop_only
@@ -521,6 +525,10 @@ jobs:
           fi
           if [ -n "$current" ] && [ "$(printf '%s\n%s\n' "$(order "$current")" "$(order "$TAG")" | sort -V | tail -n 1)" != "$(order "$TAG")" ]; then
             echo "$name holds $current, which is newer than $TAG: left as it is" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "$current" = "$TAG" ] && [ "$RUN_ATTEMPT" -le 1 ]; then
+            echo "$name already holds $TAG, and only a rerun may replace its files: left as it is" | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
           mkdir channel

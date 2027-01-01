@@ -29,8 +29,9 @@ These addresses stay the same; append a file name (`Termenbox-linux-x64.AppImage
 | Beta | `releases/download/channel-beta/` |
 | Nightly | `releases/download/channel-nightly/` |
 
-A daily nightly is a `desktop_only` build: Windows and Linux only, with no Release of its own. Nightlies are **not
-signed** (no `.asc`; check `SHA256SUMS`) and are published without approval, by a job that holds no signing key.
+A nightly desktop build is started by hand for now, as a `desktop_only` build: Windows and Linux only, with no Release of
+its own. Nightlies are **not signed** (no `.asc`; check `SHA256SUMS`) and are published without approval, by a job that
+holds no signing key.
 
 ## How a build runs
 
