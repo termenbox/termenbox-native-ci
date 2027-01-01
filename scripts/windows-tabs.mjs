@@ -92,14 +92,14 @@ async function targets() {
   for (const port of ports()) { try { all.push(...(await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).filter((t) => t.type === 'page')); } catch {} }
   return all;
 }
-async function evaluate(match, expression) {
+async function evaluate(match, expression, userGesture = true) {
   const t = (await targets()).find((x) => x.url.startsWith(match));
   if (!t) return { missing: match };
   const ws = new WebSocket(t.webSocketDebuggerUrl);
   await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = no; });
   const r = await new Promise((ok) => {
     ws.onmessage = (m) => { const j = JSON.parse(m.data); if (j.id === 1) ok(j); };
-    ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true, userGesture: true } }));
+    ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true, userGesture } }));
     setTimeout(() => ok({ timeout: true }), 10000);
   });
   ws.close();
@@ -203,6 +203,12 @@ try {
       log(`${name}: window.open returned ${await evaluate(client, `String(window.open('${local}/from-window-open', '_blank'))`)}`);
       await sleep(5000); shot('13-from-window-open');
       check('client_window_open', hit('/from-window-open'));
+      // A page request that no click stands behind, as a program on a server asks for a sign-in page.
+      await press('home', 60, 20); await sleep(9000);
+      log(`${name}: without a gesture: ${await evaluate(client, `JSON.stringify({ active: navigator.userActivation.isActive, returned: String(window.open('${local}/from-no-gesture', '_blank')) })`, false)}`);
+      await sleep(5000); shot('13b-from-no-gesture');
+      check('client_window_open_without_gesture', hit('/from-no-gesture'));
+      log(`${name}: ${await evaluate(client, 'navigator.userAgent')}`);
       await press('home', 60, 20); await sleep(1500);
       log(`${name}: openLink ${await evaluate(client, `window.__termenboxPlatform.openLink('${local}/from-open-link').then(() => 'ok', (e) => 'error ' + e)`)}`);
       await sleep(5000); shot('14-from-open-link');
