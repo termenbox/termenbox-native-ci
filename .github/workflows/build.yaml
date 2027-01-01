@@ -18,11 +18,18 @@ on:
         type: choice
         options: [stable, beta, nightly]
         default: stable
+      desktop_only:
+        description: Nightly only. Build Windows and Linux and refresh the channel-nightly downloads, unsigned and with no release of its own
+        required: false
+        type: boolean
+        default: false
 
 permissions: {}
 
+# One group per channel: a pending run is replaced by a newer one of the same group, and a daily nightly must not drop a
+# beta or stable build that is waiting.
 concurrency:
-  group: build
+  group: build-${{ inputs.channel }}
   cancel-in-progress: false
 
 env:
@@ -35,15 +42,19 @@ jobs:
     env:
       TAG: ${{ inputs.tag }}
       CHANNEL: ${{ inputs.channel }}
+      DESKTOP_ONLY: ${{ inputs.desktop_only }}
     steps:
       - name: Validate the inputs
         run: |
           case "$SHA" in *[!0-9a-f]*|"") echo "sha must be lowercase hex"; exit 1;; esac
           [ "${#SHA}" = 40 ] || { echo "sha must be 40 characters"; exit 1; }
           case "$TAG" in *[!A-Za-z0-9._-]*|"") echo "bad tag"; exit 1;; esac
+          [ "$DESKTOP_ONLY" != true ] || [ "$CHANNEL" = nightly ] || { echo "desktop_only is for nightly builds"; exit 1; }
           # The tag's suffix and the channel must agree: the APK's version comes from the tag (nightly and beta codes sit
           # below the stable of the same version) and its link host and sign-in from the channel, under one app id.
-          # The exact tag format is checked by the source's scripts/apk-version.mjs in the android job.
+          # The APK's exact tag format is checked by the source's scripts/apk-version.mjs in the android job. The desktop
+          # builds carry the tag without wrapper- as their version, so it must be a semantic version. A dated nightly
+          # (-nightly.YYYYMMDD[.N]) has no APK version code, so it is a desktop_only build.
           # The tag is wrapper-<server version>, and a server beta or nightly always names its number (-beta.1, -beta.15).
           # A bare -beta or -nightly would share the versionCode of its .1, so it is refused.
           case "$TAG" in *-beta|*-nightly) echo "a beta or nightly tag names its number, for example wrapper-X.Y.Z-beta.1, got $TAG"; exit 1;; esac
@@ -54,6 +65,23 @@ jobs:
             stable:wrapper-*) ;;
             *) echo "channel $CHANNEL needs a tag wrapper-X.Y.Z-$CHANNEL[.N], got $TAG"; exit 1 ;;
           esac
+          n='(0|[1-9][0-9]*)'
+          printf '%s' "$TAG" | grep -Eq "^wrapper-$n\.$n\.$n(-(beta|nightly)\.[1-9][0-9]*(\.[1-9][0-9]*)?)?$" \
+            || { echo "the tag is not wrapper-<version>, got $TAG"; exit 1; }
+          # channel-nightly only moves forward, so one mistyped number would hold it for good. A nightly is numbered by
+          # hand (1-499) or by its day (YYYYMMDD, not in the future, then .2 to .99).
+          if [ "$CHANNEL" = nightly ]; then
+            number="${TAG##*-nightly.}"
+            day="${number%%.*}"
+            case "$number" in *.*) seq="${number#*.}" ;; *) seq= ;; esac
+            if [ "${#day}" = 8 ]; then
+              [ "$(date -u -d "$day" +%Y%m%d 2>/dev/null)" = "$day" ] && [ "$day" -ge 20260101 ] && [ "$day" -le "$(date -u -d tomorrow +%Y%m%d)" ] \
+                || { echo "$day is not a day a nightly can be from"; exit 1; }
+              [ -z "$seq" ] || { [ "$seq" -ge 2 ] && [ "$seq" -le 99 ]; } || { echo "the day's number is 2 to 99, got $seq"; exit 1; }
+            else
+              [ "${#day}" -le 3 ] && [ "$day" -le 499 ] && [ -z "$seq" ] || { echo "a nightly number is 1-499 or a day YYYYMMDD[.N], got $number"; exit 1; }
+            fi
+          fi
 
   linux:
     needs: check-input
@@ -61,6 +89,8 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    env:
+      TAG: ${{ inputs.tag }}
     steps:
       - id: app
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
@@ -113,7 +143,11 @@ jobs:
           VITE_HOSTED_ORIGIN: ${{ inputs.channel == 'stable' && 'https://app.termenbox.dev' || format('https://{0}.app.termenbox.dev', inputs.channel) }}
         run: |
           npm ci --no-audit --no-fund
+          # The app's own version is the tag's, so it says which release and channel it is.
+          version="${TAG#wrapper-}"
+          npm version "$version" --no-git-tag-version --allow-same-version
           npm run electron:make
+          ls dist/*"$version"*.AppImage
       - name: Read the package
         # NOTICES, the SSH program, and no test hook for the SSH prompts in what is released.
         working-directory: packages/native/electron
@@ -136,6 +170,8 @@ jobs:
     timeout-minutes: 40
     permissions:
       contents: read
+    env:
+      TAG: ${{ inputs.tag }}
     defaults:
       run:
         shell: bash
@@ -174,9 +210,12 @@ jobs:
           node packages/native/scripts/strip-maps.mjs packages/client/dist
       - name: Build the Tauri installer
         working-directory: packages/native/tauri/src-tauri
-        run: >
-          npx --yes @tauri-apps/cli@2.8.4 build
-          --config '{"bundle":{"windows":{"webviewInstallMode":{"type":"embedBootstrapper"}}}}'
+        # The app's own version is the tag's, so it says which release and channel it is.
+        run: |
+          version="${TAG#wrapper-}"
+          npx --yes @tauri-apps/cli@2.8.4 build \
+            --config "{\"version\":\"$version\",\"bundle\":{\"windows\":{\"webviewInstallMode\":{\"type\":\"embedBootstrapper\"}}}}"
+          ls target/release/bundle/nsis/*"$version"*.exe
       - name: Collect, and hold the 20 MB size gate
         run: |
           mkdir -p out
@@ -193,6 +232,7 @@ jobs:
 
   android:
     needs: check-input
+    if: ${{ !inputs.desktop_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     permissions:
@@ -319,6 +359,7 @@ jobs:
   # no entitlements, because a free Apple ID cannot sign associated domains or push; the company account replaces this later.
   ios:
     needs: check-input
+    if: ${{ !inputs.desktop_only }}
     uses: ./.github/workflows/ios.yaml
     with:
       sha: ${{ inputs.sha }}
@@ -333,7 +374,7 @@ jobs:
   # It runs only when the first job did not succeed, so a good first build is never built twice.
   ios-fallback:
     needs: [check-input, ios]
-    if: ${{ !cancelled() && needs.check-input.result == 'success' && needs.ios.result != 'success' }}
+    if: ${{ !cancelled() && !inputs.desktop_only && needs.check-input.result == 'success' && needs.ios.result != 'success' }}
     uses: ./.github/workflows/ios.yaml
     with:
       sha: ${{ inputs.sha }}
@@ -342,12 +383,13 @@ jobs:
     secrets: inherit
     permissions: {}
 
-  # The only job that sees a signing key. It runs after an owner approves the `stable` Environment.
+  # The only job that sees a signing key. It runs in the `stable` Environment, whose branch policy holds the keys.
   publish:
     needs: [linux, windows, android, ios, ios-fallback]
     # ios-fallback is skipped when ios succeeded, which would skip this job too, so the rule is spelled out: the three
     # other builds and one of the two iOS builds must have succeeded.
-    if: ${{ !cancelled() && needs.linux.result == 'success' && needs.windows.result == 'success' && needs.android.result == 'success' && (needs.ios.result == 'success' || needs.ios-fallback.result == 'success') }}
+    # A desktop_only build signs nothing and does not come here: see the channel job.
+    if: ${{ !cancelled() && !inputs.desktop_only && needs.linux.result == 'success' && needs.windows.result == 'success' && needs.android.result == 'success' && (needs.ios.result == 'success' || needs.ios-fallback.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: stable
@@ -362,6 +404,7 @@ jobs:
       KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
       KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
       GH_TOKEN: ${{ github.token }}
+      RUN_ATTEMPT: ${{ github.run_attempt }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -369,16 +412,21 @@ jobs:
       - name: Sign the AppImage and the APK, then publish
         run: |
           set -eu
-          [ -n "$GPG_KEY" ] && [ -n "$KS_B64" ] || { echo "the Linux key and the Android keystore must be in the stable Environment"; exit 1; }
+          [ -n "$KS_B64" ] && { [ "$CHANNEL" = nightly ] || [ -n "$GPG_KEY" ]; } \
+            || { echo "the Linux key and the Android keystore must be in the stable Environment"; exit 1; }
           mkdir out
           cp in/linux/Termenbox-linux-x64.AppImage in/windows/Termenbox-windows-x64-setup.exe in/ios/Termenbox-ios-unsigned.ipa out/
 
-          # Linux: detached signature
-          export GNUPGHOME="$RUNNER_TEMP/gnupg"; mkdir -m 700 "$GNUPGHOME"
-          printf '%s' "$GPG_KEY" | base64 -d | gpg --batch --quiet --import
-          gpg --batch --yes --pinentry-mode loopback --passphrase-fd 3 --armor --detach-sign \
-            -o out/Termenbox-linux-x64.AppImage.asc out/Termenbox-linux-x64.AppImage 3<<<"$GPG_PASS"
-          gpg --armor --export > out/termenbox-native.asc
+          # Linux: detached signature. Never for a nightly: the Linux key signs only what a release was made of.
+          linux_line="- Linux AppImage: **not signed** (a nightly); check it against \`SHA256SUMS\`."
+          if [ "$CHANNEL" != nightly ]; then
+            export GNUPGHOME="$RUNNER_TEMP/gnupg"; mkdir -m 700 "$GNUPGHOME"
+            printf '%s' "$GPG_KEY" | base64 -d | gpg --batch --quiet --import
+            gpg --batch --yes --pinentry-mode loopback --passphrase-fd 3 --armor --detach-sign \
+              -o out/Termenbox-linux-x64.AppImage.asc out/Termenbox-linux-x64.AppImage 3<<<"$GPG_PASS"
+            gpg --armor --export > out/termenbox-native.asc
+            linux_line="- Linux AppImage: signed (\`.asc\`, key \`termenbox-native.asc\`)."
+          fi
 
           # Android: align, then sign with the upload key
           bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
@@ -400,13 +448,112 @@ jobs:
           {
             echo "Built from source commit \`$SHA\`."
             echo
-            echo "- Linux AppImage: signed (\`.asc\`, key \`termenbox-native.asc\`)."
+            echo "$linux_line"
             echo "- Android APK: signed with the Termenbox upload key; signer certificate SHA-256 \`$APK_SHA256\` (public; the app-links file needs it); \`$APK_VERSION\`."
             echo "- iOS: **unsigned** \`.ipa\` for sideloading with your own Apple ID (AltStore or Sideloadly); it expires after 7 days unless refreshed and has no push. Check it against \`SHA256SUMS\`."
             echo "- Windows installer: **not yet signed**; Windows will warn about an unknown publisher. Check it against \`SHA256SUMS\`."
             echo
             echo '```'; cat out/SHA256SUMS; echo '```'
           } > notes.md
-          # Only a stable build is a full release; beta and nightly stay pre-releases.
-          kind=--prerelease; [ "$CHANNEL" != stable ] || kind=--prerelease=false
-          gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file notes.md "$kind"
+          # Only a stable build is a full release; beta and nightly stay pre-releases. releases/latest is the stable
+          # download address, so a rebuild of an older stable does not take it.
+          kind=(--prerelease)
+          if [ "$CHANNEL" = stable ]; then
+            # Only "there is no release yet" (404) may leave this empty; any other failure stops the job.
+            if ! latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" -q .tag_name 2>api.err); then
+              grep -q 'HTTP 404' api.err || { cat api.err >&2; exit 1; }
+              latest=
+            fi
+            newest=$(printf '%s\n%s\n' "${latest#wrapper-}" "${TAG#wrapper-}" | sort -V | tail -n 1)
+            flag=false; [ "$newest" != "${TAG#wrapper-}" ] || flag=true
+            kind=(--prerelease=false "--latest=$flag")
+          fi
+          # Only a rerun of this run may replace the files of a release (the one it, or part of it, made), and only from the
+          # same source commit. A new run of an existing tag is refused.
+          if body=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body -q .body 2>view.err); then
+            [ "$RUN_ATTEMPT" -gt 1 ] || { echo "release $TAG exists; only a rerun of the run that made it may replace its files" >&2; exit 1; }
+            case "$body" in *"$SHA"*) ;; *) echo "release $TAG exists and was not built from $SHA" >&2; exit 1 ;; esac
+            gh release upload "$TAG" out/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file notes.md --draft=false "${kind[@]}"
+          else
+            grep -q 'release not found' view.err || { cat view.err >&2; exit 1; }
+            gh release create "$TAG" out/* --repo "$GITHUB_REPOSITORY" --title "$TAG" --notes-file notes.md "${kind[@]}"
+          fi
+
+  # channel-beta and channel-nightly are the fixed desktop download addresses of those channels (stable's is
+  # releases/latest). Their files are replaced in place, and only by a version that is not older than the one there. This
+  # job has no Environment, so no signing secret: a desktop_only nightly is published here, unsigned, with no approval.
+  channel:
+    needs: [linux, windows, publish]
+    if: ${{ !cancelled() && inputs.channel != 'stable' && needs.linux.result == 'success' && needs.windows.result == 'success' && (inputs.desktop_only || needs.publish.result == 'success') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag }}
+      CHANNEL: ${{ inputs.channel }}
+      DESKTOP_ONLY: ${{ inputs.desktop_only }}
+      GH_TOKEN: ${{ github.token }}
+      RUN_ATTEMPT: ${{ github.run_attempt }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: inputs.desktop_only
+        with:
+          path: in
+      - name: Move the channel's download address forward
+        run: |
+          set -eu
+          # A desktop_only build comes straight from the build jobs; any other from the release publish just made.
+          files='Termenbox-linux-x64.AppImage Termenbox-windows-x64-setup.exe'
+          if [ "$DESKTOP_ONLY" = true ]; then
+            mkdir out
+            cp in/linux/Termenbox-linux-x64.AppImage in/windows/Termenbox-windows-x64-setup.exe out/
+          else
+            gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir out \
+              --pattern 'Termenbox-linux-x64.AppImage*' --pattern termenbox-native.asc --pattern Termenbox-windows-x64-setup.exe
+          fi
+          name="channel-$CHANNEL"
+          order() { printf '%s' "${1#wrapper-}" | sed -E 's/-(beta|nightly)\./\./'; }
+          current=
+          exists=false
+          if title=$(gh release view "$name" --repo "$GITHUB_REPOSITORY" --json name -q .name 2>view.err); then
+            exists=true
+            current=$(printf '%s' "$title" | grep -oE 'wrapper-[0-9A-Za-z.-]+' || true)
+          else
+            grep -q 'release not found' view.err || { cat view.err >&2; exit 1; }
+          fi
+          if [ -n "$current" ] && [ "$(printf '%s\n%s\n' "$(order "$current")" "$(order "$TAG")" | sort -V | tail -n 1)" != "$(order "$TAG")" ]; then
+            echo "$name holds $current, which is newer than $TAG: left as it is" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "$current" = "$TAG" ] && [ "$RUN_ATTEMPT" -le 1 ]; then
+            echo "$name already holds $TAG, and only a rerun may replace its files: left as it is" | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          mkdir channel
+          for f in $files; do cp "out/$f" channel/; done
+          linux_line="- Linux AppImage: **not signed** (a nightly); check it against \`SHA256SUMS\`."
+          if [ "$CHANNEL" != nightly ]; then
+            cp out/Termenbox-linux-x64.AppImage.asc out/termenbox-native.asc channel/
+            linux_line="- Linux AppImage: signed (\`.asc\`, key \`termenbox-native.asc\`)."
+          fi
+          (cd channel && sha256sum * > SHA256SUMS)
+          {
+            echo "The newest $CHANNEL build of the desktop apps: \`$TAG\`, from source commit \`$SHA\`."
+            echo
+            echo "These addresses stay the same; the files behind them are replaced by newer builds."
+            echo
+            echo "$linux_line"
+            echo "- Windows installer: **not yet signed**; Windows will warn about an unknown publisher. Check it against \`SHA256SUMS\`."
+            echo
+            echo '```'; cat channel/SHA256SUMS; echo '```'
+          } > channel.md
+          title="$CHANNEL channel ($TAG)"
+          if [ "$exists" = true ]; then
+            gh release upload "$name" channel/* --repo "$GITHUB_REPOSITORY" --clobber
+            # Last, so a failed upload leaves the old version on record and a rerun is taken.
+            gh release edit "$name" --repo "$GITHUB_REPOSITORY" --title "$title" --notes-file channel.md
+          else
+            gh release create "$name" channel/* --repo "$GITHUB_REPOSITORY" --title "$title" --notes-file channel.md --prerelease --latest=false
+          fi
