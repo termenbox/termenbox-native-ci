@@ -245,15 +245,15 @@ jobs:
           mkdir -p "$RUNNER_TEMP/out"
           cat >"$RUNNER_TEMP/pub.pem" <<'KEY'
           -----BEGIN PUBLIC KEY-----
-          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAtZtX9lhmNUJRLU/Z3iH9
-          wcmlwtKoxw1qr9ANvidrZw6oRU6xJ1FVjP1oqGTNgT/i0FxYO/Uvsu6lp1DNL4hf
-          NKgOJxmeQIs+vjlKnWxXMdXxAPOfOXU/HpCP/kEFvsuPRPbVEgTtuADV4Y0Xh9W6
-          dgOxMhfkMHhG1YFpMNxd+CbGnZeL0n72Ow/FDtJ3HQkmRhN+8Xwb1FGjH/hIUJwi
-          wPEuvB4n8KfBJw9FTtpdoHOhH14ji6gKWjXORfze1FUZWCXY/N+xLdEoig1Xazu4
-          VZ4TYzh31/E0RRjbY0Fa9nlOpwqF/NhywvW9TW6s1Znknz0705GVf81XCqzQZLp+
-          0WsCFuho+fFrq9Ju5WdswzRTrwCPBp331Y7TwNbTQkp7h77g0nJ6gDTA+GHE3LqY
-          FCo4eeZawF7Ich9gjTiG8m0eLmvqEgzImm1xFTTqLgpnYWOIfzy34xSpjyTDv2Xk
-          wGE1MfeR1MHsIP1jdSrQKxtv/JaJdGzlYmYuLESpbMuFAgMBAAE=
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAmNye/aslR/tAR+vFX11K
+          19zH9S8wt+lsvb+NrkNFjL4tu5L6vs2iZDaiuH1EttMZEyNKCVT6HmcYnhJ57feq
+          3Y629+88u7ZKzofMKiwA7TaQK3oz7CPcOwJ2x9TT1dJiCxpUW+nED6DsEXTVJH9U
+          VgWBllmFr5+rnkZC72FcKkIkdInudO52i1CV2SSi/0Vd6JHkWIfmuIVzlWlCMSiH
+          TrkgMGqHzIm2aB2O5Q275TH7YHUWtKT0wy8eRDxYqIrcncZ1hr70j/AAZljIT9yS
+          u/5gsv0b2aHVfFhiaVbOADE1eO5/UWlnye2deK2oT7F4eGX2J7MpvL5DPjcsNMMv
+          jGV6/uwjnRffbARa6Jk3rsjPa/6JCse3UmMeDsdb3hPGqSYCFeQFWSwFAw+zgOCH
+          WhBBYyMH3AWPMC7B5p4AJU+LT3YdHGSfcwnuCg4axuZMGiQekQ6qeXDWq8rTEbRe
+          hTkV6SrEwRZ4EV4wHJ3BRn6S2eo7lhk0GPdIJ62G4cSnAgMBAAE=
           -----END PUBLIC KEY-----
           KEY
           cp "$RUNNER_TEMP"/*.json "$RUNNER_TEMP/out/" 2>/dev/null || true
@@ -330,11 +330,22 @@ jobs:
           npx --yes @tauri-apps/cli@2.8.4 build --debug --no-bundle --features ssh-test-hook
           node ../../uat/webrtc-probe/tauri.mjs target/debug/termenbox-tauri.exe "$RUNNER_TEMP/off.json"
           STEP
+      - name: Policy alone
+        working-directory: packages/native/tauri/src-tauri
+        run: |
+          env -u GITHUB_STEP_SUMMARY bash -e >>"$RUNNER_TEMP/out/log.txt" 2>&1 <<'STEP' || true
+          git checkout -- .. ../../browser-host
+          node ../../uat/webrtc-probe/patch.mjs tauri-harness
+          node ../../uat/webrtc-probe/patch.mjs tauri-policy-only
+          npx --yes @tauri-apps/cli@2.8.4 build --debug --no-bundle --features ssh-test-hook
+          node ../../uat/webrtc-probe/tauri.mjs target/debug/termenbox-tauri.exe "$RUNNER_TEMP/policy.json"
+          STEP
       - name: Verdict
         run: |
           mkdir -p "$RUNNER_TEMP/out"
           env -u GITHUB_STEP_SUMMARY bash -e >>"$RUNNER_TEMP/out/log.txt" 2>&1 <<'STEP' || true
           node packages/native/uat/webrtc-probe/verdict.mjs "$RUNNER_TEMP/on.json" "$RUNNER_TEMP/off.json"
+          node packages/native/uat/webrtc-probe/verdict.mjs "$RUNNER_TEMP/policy.json" "$RUNNER_TEMP/off.json"
           STEP
       - name: Seal the result
         if: always()
@@ -342,15 +353,15 @@ jobs:
           mkdir -p "$RUNNER_TEMP/out"
           cat >"$RUNNER_TEMP/pub.pem" <<'KEY'
           -----BEGIN PUBLIC KEY-----
-          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAtZtX9lhmNUJRLU/Z3iH9
-          wcmlwtKoxw1qr9ANvidrZw6oRU6xJ1FVjP1oqGTNgT/i0FxYO/Uvsu6lp1DNL4hf
-          NKgOJxmeQIs+vjlKnWxXMdXxAPOfOXU/HpCP/kEFvsuPRPbVEgTtuADV4Y0Xh9W6
-          dgOxMhfkMHhG1YFpMNxd+CbGnZeL0n72Ow/FDtJ3HQkmRhN+8Xwb1FGjH/hIUJwi
-          wPEuvB4n8KfBJw9FTtpdoHOhH14ji6gKWjXORfze1FUZWCXY/N+xLdEoig1Xazu4
-          VZ4TYzh31/E0RRjbY0Fa9nlOpwqF/NhywvW9TW6s1Znknz0705GVf81XCqzQZLp+
-          0WsCFuho+fFrq9Ju5WdswzRTrwCPBp331Y7TwNbTQkp7h77g0nJ6gDTA+GHE3LqY
-          FCo4eeZawF7Ich9gjTiG8m0eLmvqEgzImm1xFTTqLgpnYWOIfzy34xSpjyTDv2Xk
-          wGE1MfeR1MHsIP1jdSrQKxtv/JaJdGzlYmYuLESpbMuFAgMBAAE=
+          MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAmNye/aslR/tAR+vFX11K
+          19zH9S8wt+lsvb+NrkNFjL4tu5L6vs2iZDaiuH1EttMZEyNKCVT6HmcYnhJ57feq
+          3Y629+88u7ZKzofMKiwA7TaQK3oz7CPcOwJ2x9TT1dJiCxpUW+nED6DsEXTVJH9U
+          VgWBllmFr5+rnkZC72FcKkIkdInudO52i1CV2SSi/0Vd6JHkWIfmuIVzlWlCMSiH
+          TrkgMGqHzIm2aB2O5Q275TH7YHUWtKT0wy8eRDxYqIrcncZ1hr70j/AAZljIT9yS
+          u/5gsv0b2aHVfFhiaVbOADE1eO5/UWlnye2deK2oT7F4eGX2J7MpvL5DPjcsNMMv
+          jGV6/uwjnRffbARa6Jk3rsjPa/6JCse3UmMeDsdb3hPGqSYCFeQFWSwFAw+zgOCH
+          WhBBYyMH3AWPMC7B5p4AJU+LT3YdHGSfcwnuCg4axuZMGiQekQ6qeXDWq8rTEbRe
+          hTkV6SrEwRZ4EV4wHJ3BRn6S2eo7lhk0GPdIJ62G4cSnAgMBAAE=
           -----END PUBLIC KEY-----
           KEY
           cp "$RUNNER_TEMP"/*.json "$RUNNER_TEMP/out/" 2>/dev/null || true
