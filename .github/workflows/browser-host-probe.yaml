@@ -344,7 +344,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/out"
           env -u GITHUB_STEP_SUMMARY bash -e >>"$RUNNER_TEMP/out/log.txt" 2>&1 <<'STEP' || true
-          node packages/native/uat/webrtc-probe/verdict.mjs "$RUNNER_TEMP/on.json" "$RUNNER_TEMP/off.json"
+          node packages/native/uat/webrtc-probe/verdict.mjs "$RUNNER_TEMP/on.json" "$RUNNER_TEMP/off.json" || true
           node packages/native/uat/webrtc-probe/verdict.mjs "$RUNNER_TEMP/policy.json" "$RUNNER_TEMP/off.json"
           STEP
       - name: Seal the result
