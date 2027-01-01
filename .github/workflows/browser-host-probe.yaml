@@ -218,7 +218,10 @@ jobs:
           cargo build --locked --manifest-path ../browser-host/Cargo.toml
           npm run build
           xvfb-run -a npx electron ../uat/webrtc-probe/electron.mjs ../browser-host/target/debug/termenbox-browser-host "$RUNNER_TEMP/on.json"
-          PROBE_HOLD=0 xvfb-run -a npx electron ../uat/webrtc-probe/electron.mjs ../browser-host/target/debug/termenbox-browser-host "$RUNNER_TEMP/nohold.json"
+          for v in $(node ../uat/webrtc-probe/variants.mjs list); do
+            PROBE_VARIANT="$v" xvfb-run -a npx electron ../uat/webrtc-probe/electron.mjs ../browser-host/target/debug/termenbox-browser-host "$RUNNER_TEMP/variant-$v.json" || echo "variant $v failed"
+          done
+          node ../uat/webrtc-probe/variants.mjs "$RUNNER_TEMP"
           STEP
       - name: Block off (control)
         working-directory: packages/native/electron
